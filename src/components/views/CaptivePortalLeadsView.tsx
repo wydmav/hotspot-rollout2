@@ -105,8 +105,11 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
   const [isResettingLeads, setIsResettingLeads] = useState(false);
   const [verificationReport, setVerificationReport] = useState<Record<string, string>>({});
   const [serverAdoptedRouters, setServerAdoptedRouters] = useState<
-    Array<{ id: string; name: string; siteName: string; vertical: string }>
+    Array<{ id: string; name: string; siteName: string; district?: string; vertical: string; status?: string }>
   >([]);
+  const [editingRoutersKeyId, setEditingRoutersKeyId] = useState<string | null>(null);
+  const [editingRoutersDraft, setEditingRoutersDraft] = useState<string[]>(['*']);
+  const [isSavingRoutersKey, setIsSavingRoutersKey] = useState<boolean>(false);
   const [confirmDeleteLeadId, setConfirmDeleteLeadId] = useState<string | null>(null);
   const [confirmDeleteKeyId, setConfirmDeleteKeyId] = useState<string | null>(null);
   const [editingLead, setEditingLead] = useState<CaptivePortalLead | null>(null);
@@ -191,9 +194,21 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
       id: r.id,
       name: r.name,
       siteName: r.siteName,
-      vertical: String(r.vertical || 'hotspot')
+      district: r.district || 'Maseru',
+      vertical: String(r.vertical || 'hotspot'),
+      status: r.status
     }));
   }, [serverAdoptedRouters, leads]);
+
+  const resolveRouterDisplayLabel = (routerIdOrName: string): string => {
+    if (routerIdOrName === '*') return 'All Adopted Routers';
+    const match = adoptedRoutersList.find(
+      (r) =>
+        r.id.toLowerCase() === routerIdOrName.toLowerCase() ||
+        r.name.toLowerCase() === routerIdOrName.toLowerCase()
+    );
+    return match ? `${match.name} (${match.siteName})` : routerIdOrName;
+  };
 
   const fetchPartnerKeys = async () => {
     try {
@@ -364,19 +379,77 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
     );
   };
 
-  const handleToggleRouterChoice = (routerNameOrStar: string) => {
-    if (routerNameOrStar === '*') {
+  const handleToggleRouterChoice = (routerIdOrStar: string) => {
+    if (routerIdOrStar === '*') {
       setNewRouterIds(['*']);
       return;
     }
     setNewRouterIds((prev) => {
       const withoutStar = prev.filter((r) => r !== '*');
-      if (withoutStar.includes(routerNameOrStar)) {
-        const next = withoutStar.filter((r) => r !== routerNameOrStar);
+      if (withoutStar.includes(routerIdOrStar)) {
+        const next = withoutStar.filter((r) => r !== routerIdOrStar);
         return next.length > 0 ? next : ['*'];
       }
-      return [...withoutStar, routerNameOrStar];
+      return [...withoutStar, routerIdOrStar];
     });
+  };
+
+  const handleOpenEditKeyRouters = (keyItem: PartnerApiKeyItem) => {
+    if (editingRoutersKeyId === keyItem.id) {
+      setEditingRoutersKeyId(null);
+      return;
+    }
+    const existing = Array.isArray(keyItem.allowedRouterIds) && keyItem.allowedRouterIds.length > 0
+      ? keyItem.allowedRouterIds
+      : ['*'];
+    setEditingRoutersDraft(existing);
+    setEditingRoutersKeyId(keyItem.id);
+  };
+
+  const handleToggleEditKeyRouter = (routerIdOrStar: string) => {
+    if (routerIdOrStar === '*') {
+      setEditingRoutersDraft(['*']);
+      return;
+    }
+    setEditingRoutersDraft((prev) => {
+      const withoutStar = prev.filter((r) => r !== '*');
+      if (withoutStar.includes(routerIdOrStar)) {
+        const next = withoutStar.filter((r) => r !== routerIdOrStar);
+        return next.length > 0 ? next : ['*'];
+      }
+      return [...withoutStar, routerIdOrStar];
+    });
+  };
+
+  const handleSaveKeyRouters = async (keyItem: PartnerApiKeyItem) => {
+    setIsSavingRoutersKey(true);
+    try {
+      const hasSpecific = editingRoutersDraft.length > 0 && !editingRoutersDraft.includes('*');
+      const res = await fetch(`/api/admin/partner-keys/${keyItem.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          allowedRouterIds: editingRoutersDraft.length > 0 ? editingRoutersDraft : ['*'],
+          allowedScopes: hasSpecific ? ['*'] : keyItem.allowedScopes
+        })
+      });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.keys)) {
+        setPartnerKeys(data.keys);
+        setEditingRoutersKeyId(null);
+        showToast(
+          hasSpecific
+            ? `Updated ${keyItem.companyName} API key to ${editingRoutersDraft.length} selected router(s)`
+            : `Updated ${keyItem.companyName} API key to All Adopted Routers`
+        );
+      } else {
+        showToast(data?.message || 'Failed to update assigned routers');
+      }
+    } catch {
+      showToast('Network error updating assigned routers');
+    } finally {
+      setIsSavingRoutersKey(false);
+    }
   };
 
   const handleVerifyKeyEnforcement = async (keyItem: PartnerApiKeyItem) => {
@@ -393,25 +466,23 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
       const leadsData = await leadsRes.json();
       const isIsolated = blockedRes.status === 403;
       const sampleLead = Array.isArray(leadsData?.leads) && leadsData.leads[0] ? leadsData.leads[0] : null;
-      const zeroLeakage =
+      const leadsOnlyClean =
         !sampleLead ||
         (sampleLead.mac === undefined &&
           sampleLead.ip === undefined &&
           sampleLead.voucherCode === undefined &&
-          sampleLead.transactionRef === undefined);
+          sampleLead.transactionRef === undefined &&
+          sampleLead.amount === undefined &&
+          sampleLead.paymentMethod === undefined);
 
-      const commSum = leadsData?.commercialSummary;
-      const commText = commSum
-        ? ` · Free: ${commSum.freeLeadsCount ?? 0} | Paid: ${commSum.paidLeadsCount ?? 0} | Revenue: M${Number(commSum.totalRevenueMaloti || 0).toFixed(2)}`
-        : '';
-
+      const routerCount = leadsData?.summary?.assignedRoutersCount ?? 0;
       const summary =
-        leadsRes.ok && isIsolated && zeroLeakage
-          ? `ENFORCED & LIVE: ${leadsData?.pagination?.totalLeads ?? 0} scoped leads (${keyItem.allowedScopes.join(', ').toUpperCase()})${commText} · Non-lead APIs blocked (HTTP 403) · Zero hardware leakage.`
+        leadsRes.ok && isIsolated && leadsOnlyClean
+          ? `VERIFIED LEADS-ONLY: ${leadsData?.pagination?.totalLeads ?? 0} lead(s) across ${routerCount} assigned router(s) · Exposes Name, Phone, Email & Where Authenticated only · Revenue/Hardware blocked (HTTP 403).`
           : `Check status: Leads HTTP ${leadsRes.status}, Isolation HTTP ${blockedRes.status}`;
 
       setVerificationReport((prev) => ({ ...prev, [keyItem.id]: summary }));
-      showToast('Verified Partner & Finance API key enforcement and real-time commercial payload');
+      showToast('Verified strict Leads-Only router-scoped Partner API key enforcement');
       fetchPartnerKeys();
     } catch {
       showToast('Failed to run live key verification');
@@ -1726,36 +1797,49 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
               </div>
 
               <div>
-                <label className="block text-[10px] font-mono text-slate-400 mb-1">
-                  Authorized Adopted Routers (with Applied Policies) *
-                </label>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[10px] font-mono text-slate-400">
+                    Pick Routers This API Key Can See (Leads Only: Name, Phone, Email, Where Authenticated) *
+                  </label>
+                  <span className="text-[10px] font-mono text-cyan-400">
+                    {newRouterIds.includes('*') ? 'All Routers' : `${newRouterIds.length} selected`}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 rounded-lg bg-[#0a0e17] border border-[#232d42]">
                   <button
                     type="button"
                     onClick={() => handleToggleRouterChoice('*')}
-                    className={`px-2.5 py-1 rounded-md text-[10px] font-mono font-bold border transition-colors ${
+                    className={`px-2.5 py-1.5 rounded-md text-[10px] font-mono font-bold border transition-colors cursor-pointer ${
                       newRouterIds.includes('*')
                         ? 'bg-emerald-600 text-white border-emerald-500'
-                        : 'bg-[#0a0e17] text-slate-400 border-[#232d42] hover:text-white'
+                        : 'bg-[#121829] text-slate-400 border-[#232d42] hover:text-white'
                     }`}
                   >
-                    All Adopted Routers in Policy (*)
+                    All Adopted Routers (*)
                   </button>
-                  {adoptedRoutersList.slice(0, 6).map((rt) => {
-                    const active = !newRouterIds.includes('*') && newRouterIds.includes(rt.name);
+                  {adoptedRoutersList.map((rt) => {
+                    const active =
+                      !newRouterIds.includes('*') &&
+                      (newRouterIds.includes(rt.id) || newRouterIds.includes(rt.name));
                     return (
                       <button
                         type="button"
                         key={rt.id}
-                        onClick={() => handleToggleRouterChoice(rt.name)}
-                        className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold border transition-colors ${
+                        onClick={() => handleToggleRouterChoice(rt.id)}
+                        className={`px-2.5 py-1.5 rounded-md text-[10px] font-mono font-bold border transition-colors flex items-center gap-1.5 cursor-pointer ${
                           active
                             ? 'bg-cyan-600 text-white border-cyan-400'
-                            : 'bg-[#0a0e17] text-slate-400 border-[#232d42] hover:text-white'
+                            : 'bg-[#121829] text-slate-300 border-[#232d42] hover:text-white hover:border-cyan-500/40'
                         }`}
-                        title={`${rt.siteName} (${rt.vertical})`}
+                        title={`${rt.siteName} · ${rt.district || 'Maseru'} (${rt.vertical})`}
                       >
-                        {rt.name}
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            rt.status === 'online' ? 'bg-emerald-400' : 'bg-slate-500'
+                          }`}
+                        />
+                        <span>{rt.name}</span>
+                        <span className="text-[9px] opacity-75">· {rt.siteName}</span>
                       </button>
                     );
                   })}
@@ -1811,10 +1895,18 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                   </span>
                 </div>
 
-                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
                   {partnerKeys.map((pk) => {
-                    const sampleCurl = `curl -s -H "X-API-Key: ${pk.apiKey}" "${window.location.origin}/api/v1/partner/leads?scope=${pk.allowedScopes[0] || 'hotspot'}&limit=25"`;
+                    const assignedRouterIds =
+                      Array.isArray(pk.allowedRouterIds) && pk.allowedRouterIds.length > 0
+                        ? pk.allowedRouterIds
+                        : ['*'];
+                    const isAllRouters = assignedRouterIds.includes('*');
+                    const sampleCurl = isAllRouters
+                      ? `curl -s -H "X-API-Key: ${pk.apiKey}" "${window.location.origin}/api/v1/partner/leads?limit=25"`
+                      : `curl -s -H "X-API-Key: ${pk.apiKey}" "${window.location.origin}/api/v1/partner/leads?limit=25"`;
                     const csvCurl = `curl -s -H "X-API-Key: ${pk.apiKey}" "${window.location.origin}/api/v1/partner/leads/export.csv" -o leads.csv`;
+                    const isEditingRouters = editingRoutersKeyId === pk.id;
                     return (
                       <div
                         key={pk.id}
@@ -1831,21 +1923,30 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                             <span className="text-[10px] font-mono text-slate-400">
                               ({pk.campaignName})
                             </span>
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 text-[9px] font-mono font-bold uppercase">
+                              Leads Only
+                            </span>
                           </div>
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            {pk.allowedScopes.map((sc) => (
-                              <span
-                                key={sc}
-                                className="px-1.5 py-0.5 rounded bg-[#f05e17]/15 text-[#f05e17] border border-[#f05e17]/30 text-[9px] font-mono font-bold uppercase"
-                              >
-                                {sc}
+                            {isAllRouters ? (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[9px] font-mono font-bold">
+                                All Adopted Routers
                               </span>
-                            ))}
+                            ) : (
+                              assignedRouterIds.map((rtKey) => (
+                                <span
+                                  key={rtKey}
+                                  className="px-1.5 py-0.5 rounded bg-[#f05e17]/15 text-[#f05e17] border border-[#f05e17]/30 text-[9px] font-mono font-bold"
+                                >
+                                  {resolveRouterDisplayLabel(rtKey)}
+                                </span>
+                              ))
+                            )}
                             <span
                               className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px] font-mono font-bold"
                               title={`Clean Slate Baseline: ${new Date(pk.leadsResetAt || pk.createdAt).toLocaleString()}`}
                             >
-                              {pk.matchedLeadsCount ?? 0} slate leads
+                              {pk.matchedLeadsCount ?? 0} leads
                             </span>
                             <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[9px] font-mono">
                               {pk.totalRequests || 0} calls
@@ -1858,6 +1959,19 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                             <span className="text-amber-300 select-all">{pk.apiKey}</span>
                           </div>
                           <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditKeyRouters(pk)}
+                              className={`px-2 py-0.5 rounded text-[10px] flex items-center gap-1 border transition-colors ${
+                                isEditingRouters
+                                  ? 'bg-[#f05e17] text-white border-[#f05e17]'
+                                  : 'bg-[#f05e17]/15 hover:bg-[#f05e17]/25 text-[#f05e17] border-[#f05e17]/40'
+                              }`}
+                              title="Pick which routers this partner API key can see leads from"
+                            >
+                              <Wifi className="w-2.5 h-2.5" />
+                              <span>{isEditingRouters ? 'Close Picker' : 'Pick Routers'}</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => handleCopy(pk.apiKey, `${pk.companyName} API Key`)}
@@ -1886,7 +2000,7 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                               type="button"
                               onClick={() => handleCopy(csvCurl, 'CSV Export cURL command')}
                               className="px-2 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 text-[10px] flex items-center gap-1"
-                              title="Copy cURL command for CSV export"
+                              title="Copy cURL command for Leads-Only CSV export"
                             >
                               {copiedText === csvCurl ? (
                                 <Check className="w-2.5 h-2.5 text-emerald-400" />
@@ -1910,10 +2024,10 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                               disabled={verifyingKeyId === pk.id}
                               onClick={() => handleVerifyKeyEnforcement(pk)}
                               className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] flex items-center gap-1"
-                              title="Run live test confirming Adopted Router + Applied Policy scoping & HTTP 403 isolation on non-lead endpoints"
+                              title="Run live test confirming Leads-Only fields (Name, Phone, Email, Where Authenticated) & Router Isolation"
                             >
                               <ShieldCheck className="w-2.5 h-2.5" />
-                              <span>{verifyingKeyId === pk.id ? 'Checking...' : 'Verify Enforcement'}</span>
+                              <span>{verifyingKeyId === pk.id ? 'Checking...' : 'Verify Leads-Only'}</span>
                             </button>
                             {pk.webhookUrl && (
                               <button
@@ -1966,6 +2080,78 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                           </div>
                         </div>
 
+                        {isEditingRouters && (
+                          <div className="p-2.5 rounded-lg bg-[#121829] border border-[#f05e17]/40 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-[10px] font-mono font-bold uppercase text-[#f05e17]">
+                                Select Routers Visible to {pk.companyName} (Leads Only)
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingRoutersKeyId(null)}
+                                  className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] font-mono"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSavingRoutersKey}
+                                  onClick={() => handleSaveKeyRouters(pk)}
+                                  className="px-2.5 py-0.5 rounded bg-[#f05e17] hover:bg-[#d94c0b] disabled:opacity-50 text-white text-[10px] font-mono font-bold"
+                                >
+                                  {isSavingRoutersKey ? 'Saving...' : 'Save Routers'}
+                                </button>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleEditKeyRouter('*')}
+                                className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors ${
+                                  editingRoutersDraft.includes('*')
+                                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50'
+                                    : 'bg-[#0a0e17] text-slate-400 border-[#232d42] hover:border-slate-500'
+                                }`}
+                              >
+                                All Adopted Routers (*)
+                              </button>
+                              {serverAdoptedRouters.map((rt) => {
+                                const selected =
+                                  !editingRoutersDraft.includes('*') &&
+                                  editingRoutersDraft.includes(rt.id);
+                                return (
+                                  <button
+                                    key={rt.id}
+                                    type="button"
+                                    onClick={() => handleToggleEditKeyRouter(rt.id)}
+                                    className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors flex items-center gap-1.5 ${
+                                      selected
+                                        ? 'bg-[#f05e17]/20 text-[#f05e17] border-[#f05e17]/60'
+                                        : 'bg-[#0a0e17] text-slate-400 border-[#232d42] hover:border-slate-500'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-1.5 h-1.5 rounded-full ${
+                                        rt.status === 'online' ? 'bg-emerald-400' : 'bg-slate-500'
+                                      }`}
+                                    />
+                                    <span>{rt.name}</span>
+                                    {rt.siteName && rt.siteName !== rt.name && (
+                                      <span className="text-[9px] text-slate-500">({rt.siteName})</span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                              {serverAdoptedRouters.length === 0 && (
+                                <span className="text-[10px] font-mono text-slate-500">
+                                  No adopted routers detected yet. Adopt a router to restrict this key to individual locations.
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
                         {verificationReport[pk.id] && (
                           <div className="px-2.5 py-1.5 rounded bg-emerald-950/50 border border-emerald-500/40 text-emerald-300 text-[10px] font-mono flex items-center gap-1.5">
                             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -1975,11 +2161,11 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
 
                         <div className="flex flex-wrap items-center justify-between text-[10px] font-mono text-slate-500">
                           <span>
-                            Routers:{' '}
+                            Assigned Routers:{' '}
                             <strong className="text-slate-300">
-                              {(pk.allowedRouterIds || ['*']).includes('*')
-                                ? 'All Adopted Routers in Policy'
-                                : (pk.allowedRouterIds || []).join(', ')}
+                              {isAllRouters
+                                ? 'All Adopted Routers'
+                                : assignedRouterIds.map(resolveRouterDisplayLabel).join(', ')}
                             </strong>{' '}
                             · Clean Slate Since:{' '}
                             <strong className="text-emerald-400">

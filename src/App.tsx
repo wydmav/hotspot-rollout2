@@ -316,12 +316,8 @@ export default function App() {
   }>>(new Map());
 
   useEffect(() => {
-    // Sync current router inventory with server-side sentinel map (including when 0 routers remain)
-    fetch('/api/devices/sync', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ routers: state.routers || [], replaceAll: true })
-    }).catch(() => {});
+    // Only poll authoritative server state once authenticated (never push stale/empty localStorage on mount!)
+    if (!authSession) return;
 
     const pollWatchdog = async () => {
       try {
@@ -333,8 +329,8 @@ export default function App() {
         const data = await res.json();
         if (!data.routers || !Array.isArray(data.routers)) return;
 
-        // Ensure any routers persisted on the server are hydrated into client storage
-        storage.mergeRoutersFromServer(data.routers);
+        // Immediately hydrate all routers, adoption state, scope, Free/Paid mode & explicit deletions from server
+        storage.mergeRoutersFromServer(data.routers, data.deletedRouterIds || []);
 
         const currentRouters = storage.getState().routers;
         const now = Date.now();
@@ -493,13 +489,31 @@ export default function App() {
     };
 
     pollWatchdog();
-    const interval = setInterval(pollWatchdog, 5000);
-    return () => clearInterval(interval);
-  }, [state.routers.length]);
+    const interval = setInterval(pollWatchdog, 2500);
+    const onFocusSync = () => {
+      if (document.visibilityState === 'visible') {
+        void pollWatchdog();
+        void storage.hydrateRealtimeSnapshot();
+      }
+    };
+    window.addEventListener('focus', onFocusSync);
+    document.addEventListener('visibilitychange', onFocusSync);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocusSync);
+      document.removeEventListener('visibilitychange', onFocusSync);
+    };
+  }, [authSession?.user?.id]);
 
-  // Live Captive Portal Guest & Payment Synchronization (Syncs leads, active sessions, and OTT/EcoCash transactions from any Wi-Fi client device to Admin Dashboard)
+  // Unified Real-Time Multi-Department Synchronization (Syncs routers, leads, sessions, transactions, vouchers & gateways in real time for ALL departments)
   useEffect(() => {
-    storage.syncGatewaysAndVouchersWithServer();
+    if (!authSession) return;
+
+    const pollRealtimeAllDepartments = async () => {
+      try {
+        await storage.hydrateRealtimeSnapshot();
+      } catch {}
+    };
 
     const pollGuestPortalEvents = async () => {
       try {
@@ -512,10 +526,15 @@ export default function App() {
       } catch {}
     };
 
-    pollGuestPortalEvents();
-    const guestInterval = setInterval(pollGuestPortalEvents, 4000);
-    return () => clearInterval(guestInterval);
-  }, []);
+    void pollRealtimeAllDepartments();
+    void pollGuestPortalEvents();
+    const guestInterval = setInterval(pollGuestPortalEvents, 2500);
+    const snapshotInterval = setInterval(pollRealtimeAllDepartments, 4000);
+    return () => {
+      clearInterval(guestInterval);
+      clearInterval(snapshotInterval);
+    };
+  }, [authSession?.user?.id]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -570,11 +589,6 @@ export default function App() {
     storage.deleteRouter(routerId);
     try {
       await fetch(`/api/devices/${routerId}`, { method: 'DELETE' });
-      await fetch('/api/devices/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ routers: storage.getState().routers, replaceAll: true })
-      });
     } catch {}
     showToast('Router unlinked from platform and tunnel keys revoked. Device can now be re-adopted freely.');
     if (isSupabaseConnected) {
@@ -846,6 +860,8 @@ export default function App() {
           if (isTrueSuperAdminAccount(session.user)) {
             void storage.syncTeamWithServer();
           }
+          void storage.hydrateRealtimeSnapshot();
+          void storage.hydrateRoutersFromServer();
           void supabaseService.hydrateConfigFromServer();
           showToast(`Welcome, ${session.user.name}. Signed in to ${session.user.department || session.user.role}.`);
         }}

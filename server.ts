@@ -2475,7 +2475,13 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
     return true;
   }
 
+  var initiateDone = false;
+  var paymentCompleted = false;
+
   function completeDirectMobileMoneyAuth() {
+    if (paymentCompleted) return;
+    paymentCompleted = true;
+    showErr('');
     var ussdTitle = document.getElementById('ussdPushTitle');
     var ussdDesc = document.getElementById('ussdPushDesc');
     var chkBtn = document.getElementById('ussdCheckNowBtn');
@@ -2492,7 +2498,7 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
   }
 
   function manualPollPayLesothoStatus() {
-    if (!activeTxId) return;
+    if (!activeTxId || paymentCompleted) return;
     var chkBtn = document.getElementById('ussdCheckNowBtn');
     if (chkBtn) chkBtn.textContent = 'Checking M-Pesa / EcoCash PIN confirmation...';
     fetch('${baseUrl}/api/gateways/paylesotho/status/' + encodeURIComponent(activeTxId))
@@ -2501,7 +2507,7 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
         if (st && st.success && st.status === 'completed') {
           if (pollTimer) clearInterval(pollTimer);
           completeDirectMobileMoneyAuth();
-        } else if (st && st.status === 'failed') {
+        } else if (initiateDone && st && st.status === 'failed') {
           if (pollTimer) clearInterval(pollTimer);
           var ussdBox = document.getElementById('ussdPinPushBox');
           var btn = document.getElementById('buySubmitBtn');
@@ -2578,6 +2584,8 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
 
     var clientTxId = 'tx_pl_' + Date.now() + '_' + Math.floor(1000 + Math.random() * 8999);
     activeTxId = clientTxId;
+    initiateDone = false;
+    paymentCompleted = false;
 
     // Immediately show the USSD PIN Push prompt so the user knows to enter their PIN on their handset
     var ussdBox = document.getElementById('ussdPinPushBox');
@@ -2596,22 +2604,23 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
     function startStatusPolling() {
       if (pollTimer) clearInterval(pollTimer);
       pollTimer = setInterval(function() {
-        if (!activeTxId) return;
+        if (!activeTxId || paymentCompleted) return;
         attempts++;
         fetch('${baseUrl}/api/gateways/paylesotho/status/' + encodeURIComponent(activeTxId))
           .then(function(r) { return r.json(); })
           .then(function(st) {
+            if (paymentCompleted) return;
             if (st && st.success && st.status === 'completed') {
               clearInterval(pollTimer);
               completeDirectMobileMoneyAuth();
-            } else if ((st && st.status === 'failed') || attempts > 65) {
+            } else if (initiateDone && ((st && st.status === 'failed') || attempts > 65)) {
               clearInterval(pollTimer);
               if (ussdBox) ussdBox.style.display = 'none';
               if (btn) { btn.disabled = false; updateProceedButtonLabel(); }
               showErr((st && (st.failureReason || st.errorMessage)) ? (st.failureReason || st.errorMessage) : 'PIN confirmation timed out or was cancelled. Please try again.');
             }
           }).catch(function(){});
-      }, 1800);
+      }, 2200);
     }
 
     startStatusPolling();
@@ -2630,19 +2639,21 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
         currency: 'M'
       }))
     }).then(function(r) { return r.json(); }).then(function(data) {
-      if (!data || !data.success || data.status === 'failed') {
+      initiateDone = true;
+      if (paymentCompleted) return;
+      if (data && data.transactionId) {
+        activeTxId = data.transactionId;
+      }
+      if (data && data.status === 'completed') {
+        if (pollTimer) clearInterval(pollTimer);
+        completeDirectMobileMoneyAuth();
+        return;
+      }
+      if (!data || (!data.success && data.status === 'failed')) {
         if (pollTimer) clearInterval(pollTimer);
         if (ussdBox) ussdBox.style.display = 'none';
         if (btn) { btn.disabled = false; updateProceedButtonLabel(); }
-        showErr((data && (data.failureReason || data.message || data.error)) ? (data.failureReason || data.message || data.error) : (gwLabel + ' USSD push initiation failed.'));
-        return;
-      }
-      if (data.transactionId) {
-        activeTxId = data.transactionId;
-      }
-      if (data.status === 'completed') {
-        if (pollTimer) clearInterval(pollTimer);
-        completeDirectMobileMoneyAuth();
+        showErr((data && (data.failureReason || data.message || data.error)) ? (data.failureReason || data.message || data.error) : (gwLabel + ' payment could not be completed. Please try again.'));
         return;
       }
     }).catch(function() {
@@ -2669,6 +2680,9 @@ app.get(['/api/portal/router-login.html', '/api/portal/router-login/:scopeFile',
   const routerId = (req.query.routerId as string) || rawRouterParam || undefined;
   const html = compileRouterSplashHtml(host, protocol, scope, routerId);
   res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
   res.send(html);
 });
 
@@ -5273,6 +5287,8 @@ app.post('/api/gateways/paylesotho/initiate', async (req: Request, res: Response
 
     let checkoutUrl = '';
     let upstreamMessage = '';
+    // Track in-flight synchronous M-Pesa / EcoCash requests so concurrent status polls NEVER fail a live transaction while the guest is entering their PIN
+    (newTx as any).initiateInFlight = true;
 
     try {
       if (selectedChannel === 'mpesa') {
@@ -5326,7 +5342,7 @@ app.post('/api/gateways/paylesotho/initiate', async (req: Request, res: Response
             'PayLesotho rejected the Bearer Token (401 Unauthenticated). Please verify your PayLesotho Bearer Token in Payment Gateways -> PayLesotho.';
           upstreamMessage = (newTx as any).failureReason;
         } else if (respCode === 'INS-0' || respCode === '0' || (respCode === '200' && /processed successfully|completed|success/i.test(respMsg))) {
-          let verifyConfirmed = true;
+          let verifyExplicitlyRejected = false;
           try {
             const refToVerify = newTx.upstreamReference || txRef;
             const vRes = await fetch(
@@ -5343,24 +5359,28 @@ app.post('/api/gateways/paylesotho/initiate', async (req: Request, res: Response
             const vData: any = await vRes.json().catch(() => ({}));
             newTx.verifyResponse = vData;
             const evalRes = evaluatePayLesothoVerifySettlement('mpesa', vData);
-            if (evalRes.state === 'failed') {
-              verifyConfirmed = false;
+            if (
+              evalRes.state === 'failed' &&
+              /cancel|declined|insufficient|wrong pin|invalid pin|reversed|rejected/i.test(String(evalRes.reason || ''))
+            ) {
+              verifyExplicitlyRejected = true;
               newTx.status = 'failed';
               (newTx as any).failureReason = evalRes.reason || 'M-Pesa verification reported failed transaction.';
               upstreamMessage = (newTx as any).failureReason;
             }
           } catch {}
 
-          if (verifyConfirmed) {
+          if (!verifyExplicitlyRejected) {
             newTx.status = 'completed';
             (newTx as any).walletDebitedConfirmed = true;
+            (newTx as any).failureReason = undefined;
             newTx.completedAt = new Date().toISOString();
             authorizeDirectPayLesothoSession(newTx);
             upstreamMessage =
               respMsg ||
               `M-Pesa payment of M${numAmount} confirmed (${newTx.upstreamReference}). Direct M-Pesa authentication active.`;
           }
-        } else if (respCode === 'INS-9' || (upRes.ok && /initiated|confirm|pin/i.test(respMsg))) {
+        } else if (respCode === 'INS-9' || (upRes.ok && /initiated|confirm|pin|processing|pending/i.test(respMsg))) {
           newTx.status = 'pending';
           upstreamMessage =
             respMsg ||
@@ -5474,6 +5494,7 @@ app.post('/api/gateways/paylesotho/initiate', async (req: Request, res: Response
       }
     } catch (e: any) {
       console.warn('[PayLesotho Postman Initiate] Upstream call error:', e);
+      let verifiedPending = false;
       if (selectedChannel === 'mpesa') {
         try {
           const refToVerify = newTx.upstreamReference || txRef;
@@ -5496,15 +5517,21 @@ app.post('/api/gateways/paylesotho/initiate', async (req: Request, res: Response
             (newTx as any).walletDebitedConfirmed = true;
             newTx.completedAt = new Date().toISOString();
             authorizeDirectPayLesothoSession(newTx);
+          } else if (evalRes.state === 'pending') {
+            verifiedPending = true;
+            newTx.status = 'pending';
+            upstreamMessage = `M-Pesa payment is still processing on ${newTx.phoneNumber}. Please enter your PIN on your phone.`;
           }
         } catch {}
       }
-      if (newTx.status !== 'completed') {
+      if (newTx.status !== 'completed' && !verifiedPending) {
         newTx.status = 'failed';
         (newTx as any).failureReason =
           `Could not complete request to PayLesotho (${e?.message || 'upstream timeout'}). Please check your handset or try again.`;
         upstreamMessage = (newTx as any).failureReason;
       }
+    } finally {
+      (newTx as any).initiateInFlight = false;
     }
 
     saveServerPortalStore(serverStore);
@@ -5565,23 +5592,27 @@ function evaluatePayLesothoVerifySettlement(channel: string, vData: any): {
     .toLowerCase();
   const statusCode = String(vData?.status_code ?? vData?.output_ResponseCode ?? '').trim();
 
+  // Treat "not found / processing / pending / still waiting" as PENDING so in-progress M-Pesa/EcoCash PIN prompts never flash a premature error
   if (
-    /never received|try again|pending|initiated|processing|in_progress|waiting|confirm transaction|entering the pin|sent to|queued/i.test(
+    /never received|try again|pending|initiated|processing|in_progress|in progress|waiting|confirm transaction|entering the pin|sent to|queued|not found|does not exist|no record/i.test(
       `${rawStatus} ${rawMsg}`
     ) ||
     statusCode === 'INS-9' ||
+    statusCode === '404' ||
+    (channel === 'mpesa' && (statusCode === '400' || statusCode === '') && !/cancel|declined|insufficient|wrong pin|invalid pin|low balance|rejected|reversed/i.test(`${rawStatus} ${rawMsg}`)) ||
     (channel === 'ecocash' && statusCode === '401' && !/^unauthenticated\.?$/i.test(rawMsg))
   ) {
     return { state: 'pending' };
   }
 
   if (
-    /failed|cancel|declined|insufficient|expired|rejected|reversed|aborted|timeout|invalid pin|wrong pin|low balance|invalid mobile/i.test(
+    /cancel|declined|insufficient|expired|rejected|reversed|aborted|invalid pin|wrong pin|low balance|invalid mobile/i.test(
       `${rawStatus} ${rawMsg}`
     ) ||
-    (statusCode.startsWith('INS-') && statusCode !== 'INS-0' && statusCode !== 'INS-9') ||
+    (channel !== 'mpesa' && /failed|timeout/i.test(`${rawStatus} ${rawMsg}`)) ||
+    (statusCode.startsWith('INS-') && statusCode !== 'INS-0' && statusCode !== 'INS-9' && statusCode !== 'INS-10') ||
     statusCode === '415' ||
-    statusCode === '400'
+    (channel !== 'mpesa' && statusCode === '400')
   ) {
     return {
       state: 'failed',
@@ -5638,7 +5669,25 @@ app.get('/api/gateways/paylesotho/status/:transactionId', async (req: Request, r
   );
 
   if (!tx) {
-    return res.status(404).json({ success: false, status: 'pending', message: 'Transaction initializing...' });
+    // Return 200 pending while initiate request is still bootstrapping so splash UI never shows an error
+    return res.json({ success: true, status: 'pending', message: 'Awaiting mobile money USSD PIN confirmation...' });
+  }
+
+  // While PayLesotho's synchronous M-Pesa USSD PIN request is actively in-flight on the customer's handset,
+  // NEVER poll /verify early or mark the transaction as failed — simply return clean 'pending'.
+  if (tx.status === 'pending' && (tx as any).initiateInFlight && tx.channel === 'mpesa') {
+    return res.json({
+      success: true,
+      transactionId: tx.id,
+      reference: tx.upstreamReference || tx.transactionRef,
+      channel: tx.channel,
+      paymentMethod: 'mpesa',
+      paymentMethodLabel: 'M-Pesa',
+      amount: tx.amount,
+      currency: tx.currency || 'M',
+      status: 'pending',
+      message: 'M-Pesa payment is being processed — enter your M-Pesa PIN on your phone to connect.'
+    });
   }
 
   const payGw = serverStore.gateways.find((g: any) => g.provider === 'paylesotho');
@@ -5690,6 +5739,7 @@ app.get('/api/gateways/paylesotho/status/:transactionId', async (req: Request, r
           if (evalRes.state === 'completed') {
             tx.status = 'completed';
             (tx as any).walletDebitedConfirmed = true;
+            (tx as any).failureReason = undefined;
             tx.completedAt = new Date().toISOString();
             saveServerPortalStore(serverStore);
             break;
@@ -7511,8 +7561,8 @@ app.post('/api/portal/config', requireAdminAuth(['Owner', 'Super Admin', 'Admin'
 });
 
 // Safe One-Click Splash HTML & 24h Seamless Auto-Reconnect Sync Endpoint
-// Updates hotspot/login.html per router (respecting each router's exact scope & Paid/Free mode) without resetting bridges, WireGuard, or active guest connections
-app.post('/api/portal/sync-splash-safe', requireAdminAuth(['Owner', 'Super Admin', 'Admin', 'Collaborator', 'Finance', 'Tech', 'Technical'], 'portal'), (req: Request, res: Response) => {
+// Updates hotspot/login.html per router (respecting each router's exact scope, Paid/Free mode & existing speed caps) without resetting bridges, WireGuard, or active guest connections
+app.post('/api/portal/sync-splash-safe', requireAdminAuth(['Owner', 'Super Admin', 'Admin', 'Collaborator', 'Finance', 'Tech', 'Technical', 'Operations']), (req: Request, res: Response) => {
   try {
     const host = req.get('host') || '169.58.98.92:3000';
     const protocol = req.protocol === 'https' || req.get('x-forwarded-proto') === 'https' ? 'https' : 'http';
@@ -7540,9 +7590,9 @@ app.post('/api/portal/sync-splash-safe', requireAdminAuth(['Owner', 'Super Admin
         `:do { /ip hotspot profile set [find name="tc-hotspot-profile"] login-by=http-chap,http-pap,cookie,mac-cookie } on-error={}`,
         `:do { /ip hotspot profile set [find default=yes] login-by=http-chap,http-pap,cookie,mac-cookie } on-error={}`,
         `:do { /ip hotspot set [find interface="bridgeLocal"] idle-timeout=none keepalive-timeout=2m } on-error={}`,
-        // Free Mode profile: 24h seamless session + 24h MAC-cookie auto-reconnect + 1,024 shared users
+        // Free Mode profile: 24h seamless session + 24h MAC-cookie auto-reconnect + 1,024 shared users (never overwrites custom rate-limit on existing profile)
         `:do { :if ([:len [/ip hotspot user profile find name="tc-free-trial"]] = 0) do={ /ip hotspot user profile add name="tc-free-trial" rate-limit="" transparent-proxy=no session-timeout=1d idle-timeout=none shared-users=1024 add-mac-cookie=yes mac-cookie-timeout=1d } else={ /ip hotspot user profile set [find name="tc-free-trial"] session-timeout=1d idle-timeout=none shared-users=1024 add-mac-cookie=yes mac-cookie-timeout=1d } } on-error={}`,
-        // Paid Mode profile: session-timeout=0s so each voucher uses its exact subscribed duration (24h / 7d / 30d)
+        // Paid Mode profile: session-timeout=0s so each pass uses its exact subscribed duration (24h / 7d / 30d), preserving existing router rate-limit
         `:do { :if ([:len [/ip hotspot user profile find name="tc-speed-cap"]] = 0) do={ /ip hotspot user profile add name="tc-speed-cap" rate-limit="" transparent-proxy=no session-timeout=0s idle-timeout=none shared-users=1024 add-mac-cookie=yes mac-cookie-timeout=30d } else={ /ip hotspot user profile set [find name="tc-speed-cap"] session-timeout=0s idle-timeout=none shared-users=1024 add-mac-cookie=yes mac-cookie-timeout=30d } } on-error={}`,
         `:do { /ip hotspot user profile set [find default=yes] session-timeout=0s idle-timeout=none shared-users=1024 add-mac-cookie=yes mac-cookie-timeout=30d } on-error={}`,
         // Ensure Paid auth user ("test") always exists in-place without dropping active sessions
@@ -7559,7 +7609,15 @@ app.post('/api/portal/sync-splash-safe', requireAdminAuth(['Owner', 'Super Admin
         `:do { /tool fetch url="${loginUrl}" dst-path="flash/hotspot/rlogin.html" check-certificate=no } on-error={}`,
         `:do { /tool fetch url="${aloginUrl}" dst-path="flash/hotspot/alogin.html" check-certificate=no } on-error={}`
       ];
-      const existingPending = Array.isArray(router.pendingCommands) ? router.pendingCommands : [];
+      // Deduplicate any prior queued splash-fetch commands so repeated clicks stay fast and clean
+      const existingPending = (Array.isArray(router.pendingCommands) ? router.pendingCommands : []).filter(
+        (cmd) =>
+          !cmd.includes('/api/portal/router-login') &&
+          !cmd.includes('/api/portal/router-alogin') &&
+          !cmd.includes('tc-free-trial') &&
+          !cmd.includes('tc-speed-cap') &&
+          !cmd.includes('login-by=http-chap')
+      );
       router.pendingCommands = [...existingPending, ...safeSplashCmds];
       router.policyLastSyncedAt = nowIso;
       queuedRouters++;
@@ -7572,7 +7630,7 @@ app.post('/api/portal/sync-splash-safe', requireAdminAuth(['Owner', 'Super Admin
       freeRouters: freeRoutersCount,
       paidRouters: paidRoutersCount,
       syncedAt: nowIso,
-      message: `Queued safe non-disruptive per-router splash sync for ${queuedRouters} router(s) (${paidRoutersCount} Paid · ${freeRoutersCount} Free). Each router keeps its own mode, updated M220 pricing, and active Wi-Fi sessions remain untouched.`
+      message: `Queued safe non-disruptive per-router splash sync for ${queuedRouters} router(s) (${paidRoutersCount} Paid · ${freeRoutersCount} Free). Latest splash HTML, button colors, M-Pesa flow, speed caps, and active Wi-Fi sessions are all preserved.`
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message });
@@ -7688,7 +7746,6 @@ function resolveDistrictForRouter(routerName = '', siteName = ''): string {
 
 function sanitizeLeadForPartner(ev: any, _defaultCampaign = 'Sponsored Wi-Fi') {
   const routerCtx = resolveAdoptedRouterForLead(ev);
-  const commercial = resolveCommercialMetaForEvent(ev);
   const firstName = String(ev.firstName || '').trim() || String(ev.guestName || 'Guest').split(' ')[0] || 'Guest';
   const lastName =
     String(ev.lastName || '').trim() ||
@@ -7697,10 +7754,12 @@ function sanitizeLeadForPartner(ev: any, _defaultCampaign = 'Sponsored Wi-Fi') {
       .slice(1)
       .join(' ')
       .trim();
+  const fullName = String(ev.fullName || ev.guestName || `${firstName} ${lastName}`.trim()).trim() || 'Guest';
   const rawScope = String(ev.scope || ev.vertical || 'hotspot').toLowerCase();
   const hotspotPolicyScope = rawScope === 'village' ? 'community' : rawScope;
   const siteName = String(ev.siteName || routerCtx.siteName || 'T-Connect Hotspot');
-  const routerName = String(ev.routerName || routerCtx.routerName || 'Starlink Central AP-1');
+  const routerName = String(ev.routerName || routerCtx.routerName || 'MIKROTIK-TC');
+  const routerId = String(ev.routerId || routerCtx.routerId || '');
   const district = String(ev.district || routerCtx.district || resolveDistrictForRouter(routerName, siteName));
   const optInDateTime = String(ev.optInDateTime || ev.capturedAt || new Date().toISOString());
   const roamedSites = Array.isArray(ev.roamedSites) && ev.roamedSites.length > 0 ? ev.roamedSites : [siteName];
@@ -7710,32 +7769,32 @@ function sanitizeLeadForPartner(ev: any, _defaultCampaign = 'Sponsored Wi-Fi') {
       ? rawPhone
       : `+266 ${rawPhone.replace(/^266/, '').trim()}`
     : '';
-  const email = String(ev.email || '').trim();
+  const rawEmail = String(ev.email || ev.guestEmail || '').trim();
+  const email = rawEmail === '—' || rawEmail === '-' ? '' : rawEmail;
+  const authenticatedAtLocation = `${siteName} (${routerName}) — ${district}`;
 
-  // Partner & Finance API Rule: Include full lead & commercial attribution while strictly omitting
-  // internal hardware identifiers (mac, ip, voucherCode, transactionRef)
+  // Strict Leads-Only Partner API Rule:
+  // Expose ONLY guest contact details (name, phone, email) and where/when they authenticated.
+  // Strictly omit revenue, payment amounts, payment methods, voucher PINs, MAC addresses, and IPs.
   return {
     leadId: String(ev.id || `lead_${Date.now()}`),
+    fullName,
     name: firstName,
     surname: lastName,
     firstName,
     lastName,
     phone: formattedPhone,
     email,
-    accessType: commercial.accessType,
-    accessMode: commercial.accessType === 'paid' ? 'PAID' : 'FREE',
-    mode: commercial.mode,
-    paymentMethod: commercial.paymentMethod,
-    paymentMethodLabel: commercial.paymentMethodLabel,
-    planName: commercial.planName,
-    amount: commercial.amount,
-    currency: commercial.currency,
-    placeConnected: siteName,
-    siteName,
+    routerId,
     routerName,
+    hotspotName: siteName,
+    siteName,
+    placeConnected: siteName,
+    authenticatedAtLocation,
     district,
     roamedSites,
     hotspotPolicyScope,
+    authenticatedAt: optInDateTime,
     connectedAt: optInDateTime,
     capturedAt: optInDateTime
   };
@@ -7752,42 +7811,32 @@ function isLeadAllowedForPartner(ev: any, partner: PartnerApiKeyRecord): boolean
     }
   }
 
-  // Gate 1: Applied Hotspot Policy Check
-  const rawScope = String(ev.scope || ev.vertical || 'hotspot').toLowerCase();
-  const leadScope = rawScope === 'village' ? 'community' : rawScope;
-  const scopes = (partner.allowedScopes || ['*']).map((s) => (s.toLowerCase() === 'village' ? 'community' : s.toLowerCase()));
-  const scopeAllowed = scopes.includes('*') || scopes.includes(leadScope);
-  if (!scopeAllowed) return false;
-
-  // Verify the policy is active and configured to capture leads
-  const savedConfigs = loadSavedPortalConfigs();
-  const policyCfg = savedConfigs[leadScope];
-  if (policyCfg && policyCfg.collectName === false && policyCfg.collectPhone === false && policyCfg.collectEmail === false) {
-    return false;
-  }
-
-  // Gate 2: Adopted Router Verification
+  // Gate 1: Adopted Router Verification (Router-First Scoping)
+  // When specific routers are assigned to a Partner API key, restrict strictly to those router(s)
+  // regardless of vertical/scope changes so managing partner access by router is effortless.
   const allowedRouters = (partner.allowedRouterIds || ['*']).map((r) => r.toLowerCase().trim()).filter(Boolean);
-  if (allowedRouters.length > 0 && !allowedRouters.includes('*')) {
-    const evRouterId = String(ev.routerId || '').toLowerCase().trim();
-    const evRouterName = String(ev.routerName || '').toLowerCase().trim();
-    const evSiteName = String(ev.siteName || '').toLowerCase().trim();
+  const hasSpecificRouters = allowedRouters.length > 0 && !allowedRouters.includes('*');
 
-    // Also match against any adopted router in monitoredRouters whose id/name/siteName is in allowedRouters
+  if (hasSpecificRouters) {
+    const routerCtx = resolveAdoptedRouterForLead(ev);
+    const evRouterId = String(ev.routerId || routerCtx.routerId || '').toLowerCase().trim();
+    const evRouterName = String(ev.routerName || routerCtx.routerName || '').toLowerCase().trim();
+    const evSiteName = String(ev.siteName || routerCtx.siteName || '').toLowerCase().trim();
+
     const adoptedMatches = Array.from(monitoredRouters.values()).filter((r) =>
       allowedRouters.some(
         (ar) =>
           r.id.toLowerCase() === ar ||
           r.name.toLowerCase() === ar ||
-          r.siteName.toLowerCase().includes(ar)
+          r.siteName.toLowerCase() === ar
       )
     );
 
     const directMatch = allowedRouters.some(
       (ar) =>
         (evRouterId && evRouterId === ar) ||
-        (evRouterName && evRouterName.includes(ar)) ||
-        (evSiteName && evSiteName.includes(ar))
+        (evRouterName && (evRouterName === ar || evRouterName.includes(ar))) ||
+        (evSiteName && (evSiteName === ar || evSiteName.includes(ar)))
     );
     const registryMatch = adoptedMatches.some(
       (r) =>
@@ -7797,9 +7846,16 @@ function isLeadAllowedForPartner(ev: any, partner: PartnerApiKeyRecord): boolean
     );
 
     if (!directMatch && !registryMatch) return false;
+  } else {
+    // Only apply vertical/policy scope filter when key is set to All Routers (*)
+    const rawScope = String(ev.scope || ev.vertical || 'hotspot').toLowerCase();
+    const leadScope = rawScope === 'village' ? 'community' : rawScope;
+    const scopes = (partner.allowedScopes || ['*']).map((s) => (s.toLowerCase() === 'village' ? 'community' : s.toLowerCase()));
+    const scopeAllowed = scopes.includes('*') || scopes.includes(leadScope);
+    if (!scopeAllowed) return false;
   }
 
-  // Gate 3: Site Filter Verification
+  // Gate 2: Site Filter Verification (optional additional filter)
   const sites = (partner.allowedSites || ['*']).map((s) => s.toLowerCase().trim()).filter(Boolean);
   if (sites.length > 0 && !sites.includes('*')) {
     const leadSite = String(ev.siteName || 'T-Connect Hotspot').toLowerCase();
@@ -7940,27 +7996,27 @@ app.get('/api/v1/partner/docs.md', (req: Request, res: Response) => {
 - **Base URL:** \`${liveBaseUrl}\`
 - **API Version:** \`v1\` (\`/api/v1/partner/*\`)
 - **Authentication:** Send your API key in the \`X-API-Key: tc_live_...\` header (or \`Authorization: Bearer tc_live_...\`)
-- **Scope Isolation:** Partner keys can only access \`/api/v1/partner/*\` lead endpoints and sanitized lead records for their assigned policies/sites.
+- **Strict Leads-Only Isolation:** Partner keys only access guest lead identity and authentication location (\`fullName\`, \`phone\`, \`email\`, \`routerName\`, \`siteName\`, \`authenticatedAtLocation\`, \`district\`, \`authenticatedAt\`) strictly for their assigned router(s). Commercial revenue, payment methods, voucher PINs, and device MAC/IP addresses are never exposed.
 
 ## Endpoints
 
-### 1. List Authorized Policies & Scopes
+### 1. List Assigned Routers & Policies
 \`GET ${liveBaseUrl}/api/v1/partner/policies\`
 
 \`\`\`bash
 curl -H "X-API-Key: YOUR_API_KEY" "${liveBaseUrl}/api/v1/partner/policies"
 \`\`\`
 
-### 2. Retrieve Live Leads (JSON)
+### 2. Retrieve Live Leads (JSON — Leads Only)
 \`GET ${liveBaseUrl}/api/v1/partner/leads\`
 
-Optional query parameters: \`limit\`, \`offset\`, \`scope\`, \`site\`, \`since\` (ISO-8601).
+Optional query parameters: \`limit\`, \`offset\`, \`router\` (or \`routerId\`), \`site\`, \`since\` (ISO-8601).
 
 \`\`\`bash
 curl -H "X-API-Key: YOUR_API_KEY" "${liveBaseUrl}/api/v1/partner/leads?limit=100"
 \`\`\`
 
-### 3. Export Leads as CSV (RFC 4180)
+### 3. Export Leads as CSV (RFC 4180 — Leads Only)
 \`GET ${liveBaseUrl}/api/v1/partner/leads/export.csv\`
 
 \`\`\`bash
@@ -7974,7 +8030,7 @@ Required JSON fields: \`firstName\`, \`phone\` (or \`email\`), \`scope\` (e.g. \
 `);
 });
 
-// 1. GET /api/v1/partner/policies — Inspect partner's authorized hotspot policies & lead capture fields
+// 1. GET /api/v1/partner/policies — Inspect partner's authorized routers & lead-only capture contract
 app.get('/api/v1/partner/policies', (req: Request, res: Response) => {
   const partner = authenticatePartnerRequest(req, res);
   if (!partner) return;
@@ -7988,6 +8044,29 @@ app.get('/api/v1/partner/policies', (req: Request, res: Response) => {
     stadium: { label: 'National Stadium & Events', defaultTitle: 'T-CONNECT STADIUM', defaultDistrict: 'Maseru' }
   };
 
+  const partnerAllowedRouters = Array.isArray(partner.allowedRouterIds) && partner.allowedRouterIds.length > 0
+    ? partner.allowedRouterIds
+    : ['*'];
+  const isAllRouters = partnerAllowedRouters.includes('*');
+
+  const assignedRoutersList = Array.from(monitoredRouters.values())
+    .filter((r) => {
+      if (isAllRouters) return true;
+      const rId = String(r.id || '').toLowerCase();
+      const rName = String(r.name || '').toLowerCase();
+      return partnerAllowedRouters.some((allowed) => {
+        const a = String(allowed || '').toLowerCase();
+        return a === rId || a === rName;
+      });
+    })
+    .map((r: any) => ({
+      routerId: r.id,
+      routerName: r.name,
+      siteName: r.siteName,
+      district: r.district || resolveDistrictForRouter(r.name, r.siteName),
+      status: r.status || 'online'
+    }));
+
   const activeScopes = partner.allowedScopes.includes('*')
     ? Object.keys(allScopeMeta)
     : partner.allowedScopes;
@@ -7996,19 +8075,20 @@ app.get('/api/v1/partner/policies', (req: Request, res: Response) => {
     const cfg = savedConfigs[scopeKey] || {};
     const meta = allScopeMeta[scopeKey] || { label: scopeKey, defaultTitle: 'T-CONNECT', defaultDistrict: 'Maseru' };
     const scopedAdoptedRouters = Array.from(monitoredRouters.values()).filter((r) => {
+      if (!isAllRouters) {
+        const rId = String(r.id || '').toLowerCase();
+        const rName = String(r.name || '').toLowerCase();
+        const matchesAssigned = partnerAllowedRouters.some((allowed) => {
+          const a = String(allowed || '').toLowerCase();
+          return a === rId || a === rName;
+        });
+        if (!matchesAssigned) return false;
+      }
       const rScope = String(r.vertical || 'hotspot').toLowerCase();
       return (rScope === 'village' ? 'community' : rScope) === scopeKey;
     });
 
-    const hotspots = (scopedAdoptedRouters.length > 0 ? scopedAdoptedRouters : [
-      {
-        id: `ap_${scopeKey}_primary`,
-        name: `${meta.defaultTitle} Central AP-1`,
-        siteName: `${meta.label} Maseru Hub`,
-        district: meta.defaultDistrict,
-        status: 'online'
-      }
-    ]).map((r: any) => ({
+    const hotspots = scopedAdoptedRouters.map((r: any) => ({
       hotspotId: r.id,
       hotspotName: r.name,
       district: r.district || resolveDistrictForRouter(r.name, r.siteName),
@@ -8040,25 +8120,25 @@ app.get('/api/v1/partner/policies', (req: Request, res: Response) => {
     success: true,
     apiFormat: 'REST/JSON',
     platform: 'T-Connect Control Tower',
-    version: '1.3.0',
-    baseUrl: 'https://your-control-tower-domain.com/api/v1/partner/policies',
+    version: '1.4.0',
+    leadsOnly: true,
     contractEnforcement: {
       strictLeadOnlyIsolation: true,
-      mandatoryFields: {
-        fullName: 'Mandatory string (First & Last Name required)',
-        phone: 'Mandatory Lesotho phone number (8 digits starting with 5 or 6)',
-        email: 'Optional valid email address'
-      },
-      commercialFields: {
-        accessType: "'free' | 'paid' — differentiates Free Mode Wi-Fi leads from Paid OTT Voucher sessions",
-        paymentMethod: "'mpesa' | 'ecocash' | 'ottvoucher' | 'free_wifi'",
-        amount: 'Numeric amount paid in Maloti (M0 for Free Mode, M10/M50/M150 for Paid Mode)',
-        siteName: 'Hotspot Location where the user connected or purchased the package',
-        routerName: 'MikroTik / Starlink router identity'
+      exposedLeadFields: {
+        fullName: 'Guest full name (firstName + lastName)',
+        phone: 'Guest mobile number',
+        email: 'Guest email address (if provided)',
+        routerId: 'Router ID where guest authenticated',
+        routerName: 'Router name where guest authenticated',
+        siteName: 'Venue / site name where guest authenticated',
+        authenticatedAtLocation: 'Full human-readable authentication location (Venue · Router · District)',
+        district: 'Lesotho district of the hotspot',
+        authenticatedAt: 'ISO-8601 timestamp when guest authenticated'
       },
       privacyGuarantees: {
+        commercialFinancialsExcluded: true,
         macAddressInternalTeamOnly: true,
-        description: 'Client MAC address, IP, and raw voucher PINs are excluded from external partner API payloads.'
+        description: 'Strict leads-only payload. Commercial revenue, prices, payment methods, voucher PINs, client MAC addresses, and IP addresses are excluded from Partner API responses.'
       }
     },
     partner: {
@@ -8066,22 +8146,29 @@ app.get('/api/v1/partner/policies', (req: Request, res: Response) => {
       companyName: partner.companyName,
       campaignName: partner.campaignName,
       allowedScopes: partner.allowedScopes,
-      allowedRouterIds: partner.allowedRouterIds || ['*'],
+      allowedRouterIds: partnerAllowedRouters,
+      assignedRouters: assignedRoutersList,
       allowedSites: partner.allowedSites
     },
     policies
   });
 });
 
-// 2. GET /api/v1/partner/leads — Retrieve leads with filtering, commercial attribution, and pagination
+// 2. GET /api/v1/partner/leads — Strictly Leads-Only endpoint (Name, Phone, Email, Where Authenticated), scoped to assigned router(s)
 app.get('/api/v1/partner/leads', (req: Request, res: Response) => {
   const partner = authenticatePartnerRequest(req, res);
   if (!partner) return;
 
   const reqScope = String(req.query.scope || '').trim().toLowerCase();
-  if (reqScope) {
-    const scopes = partner.allowedScopes.map((s) => s.toLowerCase());
-    if (!scopes.includes('*') && !scopes.includes(reqScope)) {
+  const hasSpecificRouters =
+    Array.isArray(partner.allowedRouterIds) &&
+    partner.allowedRouterIds.length > 0 &&
+    !partner.allowedRouterIds.includes('*');
+
+  if (reqScope && !hasSpecificRouters) {
+    const scopes = partner.allowedScopes.map((s) => (s.toLowerCase() === 'village' ? 'community' : s.toLowerCase()));
+    const normalizedReqScope = reqScope === 'village' ? 'community' : reqScope;
+    if (!scopes.includes('*') && !scopes.includes(normalizedReqScope)) {
       return res.status(403).json({
         success: false,
         error: {
@@ -8092,10 +8179,9 @@ app.get('/api/v1/partner/leads', (req: Request, res: Response) => {
     }
   }
 
+  const reqRouter = String(req.query.router || req.query.routerId || '').trim().toLowerCase();
   const reqSite = String(req.query.site || '').trim().toLowerCase();
   const reqDistrict = String(req.query.district || '').trim().toLowerCase();
-  const reqMode = String(req.query.mode || req.query.access_type || '').trim().toLowerCase(); // 'free' | 'paid'
-  const reqPaymentMethod = String(req.query.payment_method || '').trim().toLowerCase(); // 'mpesa' | 'ecocash' | 'ottvoucher' | 'free_wifi'
   const reqSearch = String(req.query.search || '').trim().toLowerCase();
   const reqSince = req.query.since ? new Date(String(req.query.since)).getTime() : 0;
   const reqUntil = req.query.until ? new Date(String(req.query.until)).getTime() : 0;
@@ -8107,32 +8193,38 @@ app.get('/api/v1/partner/leads', (req: Request, res: Response) => {
     .filter((ev) => isLeadAllowedForPartner(ev, partner))
     .map((ev) => sanitizeLeadForPartner(ev, partner.campaignName))
     .filter((lead) => {
-      if (reqScope && lead.hotspotPolicyScope !== reqScope) return false;
+      if (reqScope) {
+        const normalizedReqScope = reqScope === 'village' ? 'community' : reqScope;
+        if (lead.hotspotPolicyScope !== normalizedReqScope) return false;
+      }
+      if (reqRouter && lead.routerId.toLowerCase() !== reqRouter && !lead.routerName.toLowerCase().includes(reqRouter)) {
+        return false;
+      }
       if (reqSite && !lead.placeConnected.toLowerCase().includes(reqSite) && !lead.routerName.toLowerCase().includes(reqSite)) return false;
       if (reqDistrict && !lead.district.toLowerCase().includes(reqDistrict)) return false;
-      if (reqMode && (reqMode === 'free' || reqMode === 'paid') && lead.accessType !== reqMode) return false;
-      if (reqPaymentMethod && lead.paymentMethod !== reqPaymentMethod) return false;
       if (reqSince && new Date(lead.capturedAt).getTime() < reqSince) return false;
       if (reqUntil && new Date(lead.capturedAt).getTime() > reqUntil) return false;
       if (reqSearch) {
-        const hay = `${lead.name} ${lead.surname} ${lead.phone} ${lead.email} ${lead.placeConnected} ${lead.routerName} ${lead.paymentMethodLabel} ${lead.planName} ${(lead.roamedSites || []).join(' ')}`.toLowerCase();
+        const hay = `${lead.fullName} ${lead.phone} ${lead.email} ${lead.placeConnected} ${lead.routerName} ${lead.district} ${(lead.roamedSites || []).join(' ')}`.toLowerCase();
         if (!hay.includes(reqSearch)) return false;
       }
       return true;
     });
 
-  const freeLeadsCount = filtered.filter((l) => l.accessType === 'free').length;
-  const paidLeadsCount = filtered.filter((l) => l.accessType === 'paid').length;
-  const totalRevenueMaloti = filtered.reduce((acc, l) => acc + (Number(l.amount) || 0), 0);
-  const mpesaRevenue = filtered
-    .filter((l) => l.paymentMethod === 'mpesa')
-    .reduce((acc, l) => acc + (Number(l.amount) || 0), 0);
-  const ecocashRevenue = filtered
-    .filter((l) => l.paymentMethod === 'ecocash')
-    .reduce((acc, l) => acc + (Number(l.amount) || 0), 0);
-  const ottDirectRevenue = filtered
-    .filter((l) => l.paymentMethod === 'ottvoucher')
-    .reduce((acc, l) => acc + (Number(l.amount) || 0), 0);
+  const assignedRouters = hasSpecificRouters
+    ? Array.from(monitoredRouters.values())
+        .filter((r) =>
+          (partner.allowedRouterIds || []).some(
+            (ar) => ar.toLowerCase() === r.id.toLowerCase() || ar.toLowerCase() === r.name.toLowerCase()
+          )
+        )
+        .map((r) => ({ id: r.id, name: r.name, siteName: r.siteName, district: r.district || resolveDistrictForRouter(r.name, r.siteName) }))
+    : Array.from(monitoredRouters.values()).map((r) => ({
+        id: r.id,
+        name: r.name,
+        siteName: r.siteName,
+        district: r.district || resolveDistrictForRouter(r.name, r.siteName)
+      }));
 
   const totalLeads = filtered.length;
   const totalPages = Math.max(1, Math.ceil(totalLeads / limit));
@@ -8142,22 +8234,17 @@ app.get('/api/v1/partner/leads', (req: Request, res: Response) => {
   res.json({
     success: true,
     apiFormat: 'REST/JSON',
+    leadsOnly: true,
     partner: {
       companyName: partner.companyName,
       campaignName: partner.campaignName,
+      allowedRouterIds: partner.allowedRouterIds || ['*'],
+      assignedRouters,
       allowedScopes: partner.allowedScopes
     },
-    commercialSummary: {
+    summary: {
       totalLeads,
-      freeLeadsCount,
-      paidLeadsCount,
-      currency: 'M',
-      totalRevenueMaloti,
-      revenueByPaymentMethod: {
-        mpesa: mpesaRevenue,
-        ecocash: ecocashRevenue,
-        ottvoucher: ottDirectRevenue
-      }
+      assignedRoutersCount: assignedRouters.length
     },
     pagination: {
       page,
@@ -8276,15 +8363,21 @@ app.post('/api/v1/partner/leads', (req: Request, res: Response) => {
   });
 });
 
-// 4. GET /api/v1/partner/leads/export.csv — RFC 4180 Commercial & Lead CSV Export
+// 4. GET /api/v1/partner/leads/export.csv — Strictly Leads-Only RFC 4180 CSV Export (Name, Phone, Email, Where Authenticated)
 app.get('/api/v1/partner/leads/export.csv', (req: Request, res: Response) => {
   const partner = authenticatePartnerRequest(req, res);
   if (!partner) return;
 
   const reqScope = String(req.query.scope || '').trim().toLowerCase();
-  if (reqScope) {
-    const scopes = partner.allowedScopes.map((s) => s.toLowerCase());
-    if (!scopes.includes('*') && !scopes.includes(reqScope)) {
+  const hasSpecificRouters =
+    Array.isArray(partner.allowedRouterIds) &&
+    partner.allowedRouterIds.length > 0 &&
+    !partner.allowedRouterIds.includes('*');
+
+  if (reqScope && !hasSpecificRouters) {
+    const scopes = partner.allowedScopes.map((s) => (s.toLowerCase() === 'village' ? 'community' : s.toLowerCase()));
+    const normalizedReqScope = reqScope === 'village' ? 'community' : reqScope;
+    if (!scopes.includes('*') && !scopes.includes(normalizedReqScope)) {
       return res.status(403).json({
         success: false,
         error: {
@@ -8295,9 +8388,8 @@ app.get('/api/v1/partner/leads/export.csv', (req: Request, res: Response) => {
     }
   }
 
+  const reqRouter = String(req.query.router || req.query.routerId || '').trim().toLowerCase();
   const reqSite = String(req.query.site || '').trim().toLowerCase();
-  const reqMode = String(req.query.mode || req.query.access_type || '').trim().toLowerCase();
-  const reqPaymentMethod = String(req.query.payment_method || '').trim().toLowerCase();
   const reqSince = req.query.since ? new Date(String(req.query.since)).getTime() : 0;
   const reqUntil = req.query.until ? new Date(String(req.query.until)).getTime() : 0;
 
@@ -8305,10 +8397,12 @@ app.get('/api/v1/partner/leads/export.csv', (req: Request, res: Response) => {
     .filter((ev) => isLeadAllowedForPartner(ev, partner))
     .map((ev) => sanitizeLeadForPartner(ev, partner.campaignName))
     .filter((lead) => {
-      if (reqScope && lead.hotspotPolicyScope !== reqScope) return false;
+      if (reqScope) {
+        const normalizedReqScope = reqScope === 'village' ? 'community' : reqScope;
+        if (lead.hotspotPolicyScope !== normalizedReqScope) return false;
+      }
+      if (reqRouter && lead.routerId.toLowerCase() !== reqRouter && !lead.routerName.toLowerCase().includes(reqRouter)) return false;
       if (reqSite && !lead.siteName.toLowerCase().includes(reqSite)) return false;
-      if (reqMode && (reqMode === 'free' || reqMode === 'paid') && lead.accessType !== reqMode) return false;
-      if (reqPaymentMethod && lead.paymentMethod !== reqPaymentMethod) return false;
       if (reqSince && new Date(lead.capturedAt).getTime() < reqSince) return false;
       if (reqUntil && new Date(lead.capturedAt).getTime() > reqUntil) return false;
       return true;
@@ -8317,37 +8411,33 @@ app.get('/api/v1/partner/leads/export.csv', (req: Request, res: Response) => {
   const csvEsc = (val: any) => `"${String(val ?? '').replace(/"/g, '""')}"`;
   const headers = [
     'Lead ID',
+    'Full Name',
     'First Name',
     'Surname',
     'Mobile Number',
     'Email',
-    'Access Mode',
-    'Payment Method',
-    'Package Name',
-    'Price Paid (M)',
-    'Hotspot Location',
+    'Authenticated Venue / Hotspot',
     'Router Name',
+    'Router ID',
     'District',
     'Visited Locations',
-    'Connected At'
+    'Authenticated At'
   ];
 
   const rows = leads.map((l) =>
     [
       l.leadId,
+      l.fullName,
       l.firstName,
       l.lastName,
       l.phone || '—',
       l.email || '—',
-      l.accessMode,
-      l.paymentMethodLabel,
-      l.planName,
-      `M${Number(l.amount || 0).toFixed(2)}`,
       l.siteName,
       l.routerName,
+      l.routerId || '—',
       l.district,
       Array.isArray(l.roamedSites) ? l.roamedSites.join(' -> ') : l.siteName,
-      l.connectedAt
+      l.authenticatedAt
     ]
       .map(csvEsc)
       .join(',')
@@ -8406,6 +8496,7 @@ app.get('/api/admin/partner-keys', requireAdminAuth(['Owner', 'Super Admin', 'Ad
     id: r.id,
     name: r.name,
     siteName: r.siteName,
+    district: r.district || resolveDistrictForRouter(r.name, r.siteName),
     vertical: r.vertical || 'hotspot',
     status: r.status
   }));
@@ -8428,13 +8519,16 @@ app.post('/api/admin/partner-keys', requireAdminAuth(['Owner', 'Super Admin', 'A
     return res.status(400).json({ success: false, message: 'Partner company name is required.' });
   }
 
-  const parsedScopes = Array.isArray(allowedScopes) && allowedScopes.length > 0
-    ? allowedScopes.map((s: any) => String(s).toLowerCase().trim()).filter(Boolean)
-    : ['hotspot'];
-
   const parsedRouters = Array.isArray(allowedRouterIds) && allowedRouterIds.length > 0
     ? allowedRouterIds.map((r: any) => String(r).trim()).filter(Boolean)
     : ['*'];
+
+  const hasSpecificRouters = !parsedRouters.includes('*');
+  const parsedScopes = Array.isArray(allowedScopes) && allowedScopes.length > 0
+    ? allowedScopes.map((s: any) => String(s).toLowerCase().trim()).filter(Boolean)
+    : hasSpecificRouters
+      ? ['*']
+      : ['hotspot'];
 
   const parsedSites = Array.isArray(allowedSites) && allowedSites.length > 0
     ? allowedSites.map((s: any) => String(s).trim()).filter(Boolean)
@@ -9090,22 +9184,19 @@ setInterval(async () => {
   }
 }, 5000);
 
-// Client UI Router Sync endpoint (Syncs metadata/inventory without overriding server-authoritative heartbeat status)
-app.post('/api/devices/sync', (req: Request, res: Response) => {
-  const { routers, replaceAll } = req.body || {};
-  if (Array.isArray(routers)) {
+// Client UI Router Sync endpoint (Server-Authoritative: upserts new/updated router metadata WITHOUT ever wiping server routers from an empty browser tab)
+app.post('/api/devices/sync', requireAdminAuth(['Owner', 'Super Admin', 'Admin', 'Tech', 'Technical', 'Operations', 'Collaborator', 'Finance', 'Management']), (req: Request, res: Response) => {
+  const { routers } = req.body || {};
+  const deletedSet = new Set<string>(
+    Array.isArray((serverStore as any).deletedRouterIds) ? (serverStore as any).deletedRouterIds : []
+  );
+
+  if (Array.isArray(routers) && routers.length > 0) {
     const now = Date.now();
     let changed = false;
-    const validRouters = routers.filter((r: any) => r && r.id && !isPhantomTestRouter(r.id, r.name));
-    if (replaceAll) {
-      const incomingIds = new Set(validRouters.map((r: any) => String(r.id)));
-      for (const existingId of Array.from(monitoredRouters.keys())) {
-        if (!incomingIds.has(existingId)) {
-          monitoredRouters.delete(existingId);
-          changed = true;
-        }
-      }
-    }
+    const validRouters = routers.filter(
+      (r: any) => r && r.id && !isPhantomTestRouter(r.id, r.name) && !deletedSet.has(String(r.id))
+    );
     validRouters.forEach((r: any) => {
       if (!r || !r.id) return;
       const existing = monitoredRouters.get(r.id);
@@ -9292,12 +9383,41 @@ app.get('/api/devices/watchdog/status', (_req: Request, res: Response) => {
 
   res.json({
     watchdogActive: true,
-    checkIntervalMs: 5000,
+    checkIntervalMs: 2500,
     deadmanThresholdSeconds: 30,
     monitoredRoutersCount: monitoredRouters.size,
     routers: list,
+    deletedRouterIds: Array.isArray((serverStore as any).deletedRouterIds) ? (serverStore as any).deletedRouterIds : [],
     recentAlerts: emailService.getAlertLogs().slice(0, 10),
     checkedAt: new Date().toISOString()
+  });
+});
+
+// Unified Real-Time Multi-Department Snapshot (Authoritative server state for ALL authenticated departments)
+app.get('/api/realtime/snapshot', requireAdminAuth(), (_req: Request, res: Response) => {
+  const maskedGateways = (serverStore.gateways || []).map((gw: any) => ({
+    ...gw,
+    apiKey: maskSecretLast4(gw.apiKey),
+    apiSecret: maskSecretLast4(gw.apiSecret),
+    apiPassword: maskSecretLast4(gw.apiPassword),
+    bearerToken: maskSecretLast4(gw.bearerToken),
+    ottBearerToken: maskSecretLast4(gw.ottBearerToken),
+    webhookSecret: maskSecretLast4(gw.webhookSecret),
+    secretsMasked: true
+  }));
+
+  res.json({
+    success: true,
+    serverTime: new Date().toISOString(),
+    routers: Array.from(monitoredRouters.values()),
+    deletedRouterIds: Array.isArray((serverStore as any).deletedRouterIds) ? (serverStore as any).deletedRouterIds : [],
+    portalConfigs: loadSavedPortalConfigs(),
+    sponsorAd: serverStore.sponsorAd || null,
+    gateways: maskedGateways,
+    vouchers: serverStore.vouchers || [],
+    guestEvents: serverStore.guestEvents || [],
+    transactions: serverStore.transactions || [],
+    cleanSlateAt: serverStore.cleanSlateAt || null
   });
 });
 
@@ -10188,16 +10308,29 @@ app.post('/api/devices/:routerId/action', async (req: Request, res: Response) =>
   return res.status(400).json({ success: false, message: `Unknown action: ${action}` });
 });
 
-// Explicit Router Deletion & Unbinding Endpoint
-app.delete('/api/devices/:routerId', (req: Request, res: Response) => {
+// Explicit Router Deletion & Unbinding Endpoint (Authenticated Fleet/Tech/Super Admin only)
+app.delete('/api/devices/:routerId', requireAdminAuth(['Owner', 'Super Admin', 'Admin', 'Tech', 'Technical', 'Operations'], 'fleet'), (req: Request, res: Response) => {
+  const adminUser = (req as any).adminUser as AdminSessionPayload;
   const routerId = req.params.routerId;
   const router = monitoredRouters.get(routerId);
   const routerName = router?.name || `MikroTik-${routerId.slice(-6)}`;
 
   monitoredRouters.delete(routerId);
+  const deletedList: string[] = Array.isArray((serverStore as any).deletedRouterIds)
+    ? (serverStore as any).deletedRouterIds
+    : [];
+  if (!deletedList.includes(routerId)) {
+    deletedList.unshift(routerId);
+    if (deletedList.length > 200) deletedList.pop();
+    (serverStore as any).deletedRouterIds = deletedList;
+  }
   persistMonitoredRoutersToStore();
 
   recordServerAudit({
+    actor: adminUser?.name || 'Admin',
+    actorEmail: adminUser?.email,
+    actorDepartment: adminUser?.department || adminUser?.role,
+    role: adminUser?.role || 'Admin',
     category: 'router_lifecycle',
     action: 'router.delete',
     target: routerName,
@@ -10213,6 +10346,7 @@ app.delete('/api/devices/:routerId', (req: Request, res: Response) => {
   res.json({
     success: true,
     routerId,
+    deletedRouterIds: deletedList,
     message: `Router ${routerName} removed from server monitoring and ready for clean re-adoption.`
   });
 });

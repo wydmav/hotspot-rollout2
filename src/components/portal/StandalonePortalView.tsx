@@ -1077,11 +1077,13 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
 
     let pollInterval: ReturnType<typeof setInterval> | null = null;
     let settled = false;
+    let initiateDone = false;
 
     const completeDirectMobileMoneySession = async (amtRaw: number, refRaw: string) => {
       if (settled) return;
       settled = true;
       if (pollInterval) clearInterval(pollInterval);
+      setPaymentError(null);
       const paidAmt = Number(amtRaw) || purchaseAmount;
       const paidRef = refRaw || clientTxId;
       const directPassCode = `${payLesothoChannel === 'ecocash' ? 'ECOCASH' : 'MPESA'}-${paidRef}`;
@@ -1133,14 +1135,14 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
             Number(pollData.amount || pollData.ottVoucherAmount) || purchaseAmount,
             pollData.reference || pollData.transactionId || clientTxId
           );
-        } else if (pollData.status === 'failed') {
+        } else if (initiateDone && pollData.status === 'failed') {
           failPayment(
             pollData.failureReason ||
               pollData.errorMessage ||
               pollData.message ||
               'USSD transaction was declined or failed.'
           );
-        } else if (attempts > 75) {
+        } else if (initiateDone && attempts > 75) {
           failPayment(
             pollData.failureReason ||
               pollData.errorMessage ||
@@ -1148,11 +1150,11 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
           );
         }
       } catch {
-        if (attempts > 75) {
+        if (initiateDone && attempts > 75) {
           failPayment('Timed out waiting for PayLesotho USSD PIN confirmation.');
         }
       }
-    }, 1500);
+    }, 2000);
 
     try {
       const response = await fetch('/api/gateways/paylesotho/initiate', {
@@ -1175,22 +1177,23 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
         })
       });
 
+      initiateDone = true;
       const data = await response.json().catch(() => ({ success: false, message: 'Invalid response from PayLesotho.' }));
-      if (!response.ok || !data.success) {
+      if (data.status === 'completed') {
+        await completeDirectMobileMoneySession(
+          Number(data.amount) || purchaseAmount,
+          data.reference || data.transactionId || clientTxId
+        );
+        return;
+      }
+
+      if (!response.ok || (!data.success && data.status === 'failed')) {
         failPayment(
           data.failureReason ||
             data.errorMessage ||
             data.message ||
             data.error ||
-            'Payment initiation failed via PayLesotho.'
-        );
-        return;
-      }
-
-      if (data.status === 'completed') {
-        await completeDirectMobileMoneySession(
-          Number(data.amount) || purchaseAmount,
-          data.reference || data.transactionId || clientTxId
+            'Payment could not be completed. Please try again.'
         );
         return;
       }
@@ -1200,9 +1203,8 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
           `USSD PIN prompt sent to your phone. Enter your ${payLesothoChannel === 'ecocash' ? 'EcoCash' : 'M-Pesa'} PIN to connect immediately...`
       );
     } catch {
-      if (!settled) {
-        failPayment('Network error communicating with PayLesotho gateway.');
-      }
+      initiateDone = true;
+      // Keep status polling active briefly in case M-Pesa completed on handset during a transient network blip
     }
   };
 
