@@ -156,6 +156,50 @@ export const MikroTikLogo: React.FC<{ className?: string }> = ({ className = 'w-
   </svg>
 );
 
+export const KhetsiLogo: React.FC<{ className?: string; variant?: 'card' | 'transparent' }> = ({
+  className = 'w-28 h-9',
+  variant = 'card'
+}) => (
+  <svg viewBox="0 0 240 76" className={className} fill="none" xmlns="http://www.w3.org/2000/svg">
+    {variant === 'card' && (
+      <rect width="240" height="76" rx="10" fill="#062825" stroke="#0F766E" strokeWidth="1.4" />
+    )}
+    <g transform="translate(14, 12)">
+      {/* PostBank Khetsi Wallet Emblem */}
+      <rect x="2" y="8" width="44" height="34" rx="8" fill="#0F766E" stroke="#34D399" strokeWidth="2.4" />
+      <path d="M2 18 H46" stroke="#34D399" strokeWidth="2.2" />
+      <rect x="30" y="22" width="16" height="12" rx="4" fill="#F59E0B" />
+      <circle cx="36" cy="28" r="2.2" fill="#062825" />
+      <path d="M12 13 H28" stroke="#A7F3D0" strokeWidth="2.2" strokeLinecap="round" />
+
+      {/* KHETSI Wordmark */}
+      <text
+        x="58"
+        y="31"
+        fontFamily="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+        fontWeight="900"
+        fontSize="26"
+        fill="#FFFFFF"
+        letterSpacing="0.8"
+      >
+        KHETSI
+      </text>
+      {/* POSTBANK Subtitle */}
+      <text
+        x="59"
+        y="46"
+        fontFamily="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+        fontWeight="700"
+        fontSize="10"
+        fill="#34D399"
+        letterSpacing="2.4"
+      >
+        POSTBANK PAY
+      </text>
+    </g>
+  </svg>
+);
+
 export const ProviderLogo: React.FC<{ provider: GatewayProvider | 'mpesa'; className?: string; variant?: 'card' | 'transparent' }> = ({ 
   provider, 
   className,
@@ -168,6 +212,8 @@ export const ProviderLogo: React.FC<{ provider: GatewayProvider | 'mpesa'; class
       return <EcoCashLogo className={className} variant={variant} />;
     case 'ottvoucher':
       return <OttVoucherLogo className={className} variant={variant} />;
+    case 'khetsi':
+      return <KhetsiLogo className={className} variant={variant} />;
     case 'paylesotho':
     default:
       return <PayLesothoLogo className={className} variant={variant} />;

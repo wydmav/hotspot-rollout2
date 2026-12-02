@@ -948,44 +948,46 @@ export const AdoptionView: React.FC<AdoptionViewProps> = ({
       {/* Title & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-extrabold text-white tracking-tight">MikroTik Router Adoption Hub</h1>
-          <p className="text-xs text-slate-400 font-mono mt-0.5">
-            Zero-touch MKController-style one-liner adoption over encrypted WireGuard tunnel (v6 & v7)
+          <h1 className="text-xl font-semibold text-white tracking-tight">Routers &amp; Adoption</h1>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Zero-touch MikroTik one-liner adoption over WireGuard tunnel (RouterOS v6 &amp; v7)
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           <button
+            type="button"
             onClick={() => setShowAlertModal(true)}
-            className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-rose-500/40 text-rose-300 text-xs font-bold rounded-lg transition-colors shadow-sm"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-200 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
             title="Configure 30-second Deadman Watchdog & Browser Push Notifications"
           >
-            <Bell className="w-4 h-4 text-rose-400 animate-pulse" />
-            <span>Watchdog & Browser Alerts</span>
-            <span className="w-2 h-2 rounded-full bg-emerald-400 ml-1" />
+            <Bell className="w-3.5 h-3.5 text-slate-400" />
+            <span>Watchdog Alerts</span>
           </button>
 
           <button
+            type="button"
             onClick={() => {
               setAuditModalRouter(null);
               setShowAuditModal(true);
             }}
-            className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-amber-500/40 text-amber-300 text-xs font-bold rounded-lg transition-colors shadow-sm"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-200 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
             title="Inspect Historical Audit Trail & Command Logs for All Routers"
           >
-            <ShieldCheck className="w-4 h-4 text-amber-400" />
+            <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
             <span>Audit Trail</span>
           </button>
 
           <button
+            type="button"
             onClick={() => setShowTenantModal(true)}
-            className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 hover:bg-slate-800 border border-purple-500/40 text-purple-300 text-xs font-bold rounded-lg transition-colors shadow-sm cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-200 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
             title="Manage External Client Groups (Tenant Brands) and Dynamic Splash Background Policies"
           >
-            <Building2 className="w-4 h-4 text-purple-400" />
+            <Building2 className="w-3.5 h-3.5 text-slate-400" />
             <span>Client Groups</span>
-            <span className="text-[10px] bg-purple-950/80 text-purple-300 border border-purple-800/60 px-1.5 py-0.5 rounded-full font-mono">
-              {storage.getTenantGroups().length}
+            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+              ({storage.getTenantGroups().length})
             </span>
           </button>
 
@@ -993,37 +995,38 @@ export const AdoptionView: React.FC<AdoptionViewProps> = ({
             type="button"
             onClick={handleSyncAllRoutersRealtime}
             disabled={isSyncingAllRouters}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold rounded-lg transition-colors shadow-md shadow-emerald-950/50 cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-emerald-500/35 text-emerald-400 disabled:opacity-50 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap"
             title="Push OTT Lesotho 16-digit voucher redemption, 5-port bridgeLocal, compact T&Cs splash page, and full-screen ads to ALL adopted routers in real time"
           >
-            <RefreshCw className={`w-4 h-4 ${isSyncingAllRouters ? 'animate-spin' : ''}`} />
-            <span>{isSyncingAllRouters ? 'Syncing Fleet...' : 'Sync All Adopted Routers Now'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${isSyncingAllRouters ? 'animate-spin' : ''}`} />
+            <span>{isSyncingAllRouters ? 'Syncing Fleet...' : 'Sync All Routers'}</span>
           </button>
 
           <button
+            type="button"
             onClick={openCreateRouterModal}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-[#f05e17] hover:bg-[#d94c0b] text-white text-xs font-bold rounded-lg transition-colors shadow-sm cursor-pointer"
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-[#f05e17] hover:bg-[#d94c0b] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-4 h-4" />
-            <span>+ Add Router to Fleet</span>
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Router</span>
           </button>
         </div>
       </div>
 
-      {/* Real-Time Fleet Sync Banner (OTT Lesotho 201 Verified + Immediate 5-Port Bridge) */}
-      <div className="bg-gradient-to-r from-emerald-950/60 via-[#0f1422] to-cyan-950/50 p-4 rounded-xl border border-emerald-500/40 flex flex-col lg:flex-row lg:items-center justify-between gap-3 font-mono text-xs">
+      {/* Real-Time Fleet Sync Bar */}
+      <div className="bg-[#13151a] p-4 rounded-xl border border-[#242731] flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="font-extrabold text-white uppercase tracking-wide">
-              LIVE FLEET SYNC: OTT LESOTHO (HTTP 201 VERIFIED) + IMMEDIATE 5-PORT BRIDGING
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+            <span className="font-semibold text-white">
+              Real-Time Fleet Sync &amp; 5-Port Bridge
             </span>
-            <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">
+            <span className="text-[11px] font-mono text-slate-400">
               ether2–ether6 + wifi1–wifi2 &rarr; bridgeLocal
             </span>
           </div>
-          <p className="text-[11px] text-slate-300 leading-relaxed">
-            Pushes <strong>OTT Lesotho 16-digit voucher redemption</strong> (Vendor IDs <code className="text-emerald-300">1, 11</code>), compact T&amp;Cs checkbox modal, full-screen video/multi-image ad redirector, and bridges all 5+ downstream ports (<code className="text-cyan-300">ether2, ether3, ether4, ether5, ether6, sfp1, wifi1, wifi2</code>) immediately while keeping <code className="text-amber-300">ether1</code> isolated as Starlink WAN.
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Pushes OTT Lesotho 16-digit voucher redemption (Vendor IDs <code className="text-slate-200">1, 11</code>), splash page, ad redirector, and downstream port bridging while keeping <code className="text-slate-200">ether1</code> isolated as WAN.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1031,10 +1034,10 @@ export const AdoptionView: React.FC<AdoptionViewProps> = ({
             type="button"
             onClick={handleSyncAllRoutersRealtime}
             disabled={isSyncingAllRouters}
-            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-extrabold rounded-lg flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+            className="px-3.5 py-1.5 bg-[#f05e17] hover:bg-[#d94c0b] disabled:opacity-50 text-white font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncingAllRouters ? 'animate-spin' : ''}`} />
-            <span>{isSyncingAllRouters ? 'Pushing to Fleet...' : `Sync All ${routers.length} Routers in Real Time`}</span>
+            <span>{isSyncingAllRouters ? 'Syncing...' : `Sync All ${routers.length} Routers`}</span>
           </button>
           <button
             type="button"
@@ -1045,41 +1048,41 @@ export const AdoptionView: React.FC<AdoptionViewProps> = ({
               setCopiedFleetCliScript(true);
               setTimeout(() => setCopiedFleetCliScript(false), 2500);
             }}
-            className="px-3 py-2 bg-[#161d31] hover:bg-[#232d42] border border-emerald-500/40 text-emerald-300 font-bold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+            className="px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-200 font-medium rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             title="Copy the exact real-time sync & 5-port bridge script to paste into WinBox Terminal"
           >
-            {copiedFleetCliScript ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            <span>{copiedFleetCliScript ? 'Copied Sync Script!' : 'Copy Real-Time Sync CLI'}</span>
+            {copiedFleetCliScript ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 text-slate-400" />}
+            <span>{copiedFleetCliScript ? 'Copied CLI' : 'Copy Sync CLI'}</span>
           </button>
         </div>
       </div>
 
       {/* Vertical Scope Switcher Toolbar */}
-      <div className="bg-[#0f1422] p-3 sm:p-4 rounded-xl border border-[#232d42] space-y-3">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+      <div className="bg-[#13151a] p-3.5 sm:p-4 rounded-xl border border-[#242731] space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Filter className="w-4 h-4 text-cyan-400" />
-            <span className="text-xs font-bold text-white uppercase font-mono tracking-wider">
-              Vertical Scope Filter
+            <Filter className="w-3.5 h-3.5 text-slate-400" />
+            <span className="text-xs font-semibold text-white">
+              Site Scope Filter
             </span>
-            <span className="text-[11px] text-slate-400 font-mono">
+            <span className="text-xs text-slate-400 tabular-nums">
               ({filteredRouters.length} of {routers.length} routers)
             </span>
           </div>
-          <span className="text-[11px] font-mono text-slate-400">
-            Select a vertical to inspect routers configured with tailored branding and bandwidth policies:
+          <span className="text-xs text-slate-400">
+            Filter routers by deployment vertical
           </span>
         </div>
 
-        {/* Vertical Scope Pills */}
-        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#1c2438]">
+        {/* Vertical Scope Buttons */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[#242731]">
           {[
-            { id: 'all', label: 'All Verticals', icon: '🌐', color: 'border-slate-600' },
-            { id: 'hotspot', label: 'Connected Hotspots', icon: '☕', sub: 'Cafes & Retail', color: 'border-amber-500/40 text-amber-300' },
-            { id: 'community', label: 'Villages / Communities', icon: '🏡', sub: 'Solar Mesh', color: 'border-emerald-500/40 text-emerald-300' },
-            { id: 'bus', label: 'Connected Buses', icon: '🚌', sub: 'Transit Wi-Fi', color: 'border-cyan-500/40 text-cyan-300' },
-            { id: 'stadium', label: 'Connected Stadiums', icon: '🏟️', sub: 'Event Core', color: 'border-purple-500/40 text-purple-300' },
-            { id: 'park', label: 'Connected Parks', icon: '🌳', sub: 'Smart Poles', color: 'border-teal-500/40 text-teal-300' },
+            { id: 'all', label: 'All Sites', icon: '', color: 'border-[#242731]' },
+            { id: 'hotspot', label: 'Hotspots', icon: '', sub: 'Cafes & Retail', color: 'border-[#242731]' },
+            { id: 'community', label: 'Villages', icon: '', sub: 'Solar Mesh', color: 'border-[#242731]' },
+            { id: 'bus', label: 'Buses', icon: '', sub: 'Transit Wi-Fi', color: 'border-[#242731]' },
+            { id: 'stadium', label: 'Stadiums', icon: '', sub: 'Event Core', color: 'border-[#242731]' },
+            { id: 'park', label: 'Parks', icon: '', sub: 'Smart Poles', color: 'border-[#242731]' },
           ].map((scope) => {
             const isActive = localVerticalFilter === scope.id;
             const count = scope.id === 'all' 

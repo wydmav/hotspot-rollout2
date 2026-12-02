@@ -1,10 +1,18 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Ticket, CreditCard, FileText, ShieldCheck } from 'lucide-react';
-import { HotspotPlan, Voucher, GatewayConfig, PaymentTransaction, VerticalType, GatewayProvider } from '../../types';
+import {
+  HotspotPlan,
+  Voucher,
+  GatewayConfig,
+  PaymentTransaction,
+  VerticalType,
+  GatewayProvider,
+} from '../../types';
 import { PlansVouchersView } from './PlansVouchersView';
 import { GatewaysView } from './GatewaysView';
 import { TransactionsView } from './TransactionsView';
-import { ProviderLogo } from '../common/BrandLogos';
+
+export type BillingSubTab = 'plans_vouchers' | 'gateways' | 'transactions';
 
 interface BillingViewProps {
   plans: HotspotPlan[];
@@ -26,69 +34,86 @@ interface BillingViewProps {
   onTriggerVoucherCheck?: () => void;
   onRemoveGateway?: (provider: GatewayProvider) => void;
   isSuperAdmin?: boolean;
+  requestedSubTab?: BillingSubTab | null;
+  onConsumeRequestedSubTab?: () => void;
+  onActiveSubTabChange?: (subTab: BillingSubTab) => void;
 }
 
 export const BillingView: React.FC<BillingViewProps> = (props) => {
-  const [activeSubTab, setActiveSubTab] = useState<'plans_vouchers' | 'gateways' | 'transactions'>('plans_vouchers');
+  const [activeSubTab, setActiveSubTab] = useState<BillingSubTab>(
+    () => props.requestedSubTab || 'transactions'
+  );
+
+  // Honor direct sidebar navigation (Transaction Ledger, Payment Gateways, Plans & Vouchers)
+  useEffect(() => {
+    if (props.requestedSubTab) {
+      setActiveSubTab(props.requestedSubTab);
+      props.onConsumeRequestedSubTab?.();
+    }
+  }, [props.requestedSubTab, props.onConsumeRequestedSubTab]);
+
+  // Keep parent breadcrumb & sidebar highlight synced
+  useEffect(() => {
+    props.onActiveSubTabChange?.(activeSubTab);
+  }, [activeSubTab, props.onActiveSubTabChange]);
 
   return (
     <div className="space-y-5">
-      {/* Top FinTech Gateway Spotlight Banner with Official Logos */}
-      <div className="bg-[#0f1422] p-3.5 rounded-xl border border-[#232d42] flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <h2 className="text-sm font-extrabold text-white">Integrated FinTech Providers (PayLesotho &amp; OTT Voucher)</h2>
-          </div>
-          <p className="text-xs text-slate-400 font-mono mt-0.5">
-            Merchant: <strong className="text-white">T-Connect</strong> &middot; PayLesotho Aggregator (M-Pesa ID: <strong className="text-emerald-400">62915</strong>, EcoCash ID: <strong className="text-emerald-400">63165430</strong>, XPayments) &amp; 16-Digit OTT Voucher
-          </p>
+      {/* Calm Segmented Navigation & Compact Payment Rails Summary */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap rounded-xl bg-[#13151a] p-1 border border-[#242731] text-xs w-fit">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('transactions')}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'transactions'
+                ? 'bg-[#f05e17] text-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>Transaction Ledger</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('gateways')}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'gateways'
+                ? 'bg-[#f05e17] text-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <CreditCard className="w-3.5 h-3.5 shrink-0" />
+            <span>Payment Gateways</span>
+            <span className="font-mono text-[11px] opacity-80 tabular-nums">
+              ({props.gateways.length})
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('plans_vouchers')}
+            className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+              activeSubTab === 'plans_vouchers'
+                ? 'bg-[#f05e17] text-white'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Ticket className="w-3.5 h-3.5 shrink-0" />
+            <span>Plans &amp; Vouchers</span>
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2 px-3 py-1 rounded-lg bg-[#161d31] border border-emerald-500/40 shadow-sm">
-            <ProviderLogo provider="paylesotho" className="w-28 h-8" />
-            <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/60 border border-emerald-500/30 px-1.5 py-0.5 rounded">M-Pesa (62915) &middot; EcoCash (63165430)</span>
-          </div>
-
-          <div className="flex items-center gap-2 px-3 py-1 rounded-lg bg-[#161d31] border border-[#232d42]">
-            <ProviderLogo provider="ottvoucher" className="w-28 h-8" />
-            <span className="text-[10px] font-mono font-bold text-slate-300 bg-emerald-950/40 border border-emerald-500/30 px-1.5 py-0.5 rounded">16-Digit OTT PIN Only</span>
-          </div>
+        {/* Quiet Single-Line Rail Summary */}
+        <div className="flex items-center gap-2 text-xs text-slate-400">
+          <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+          <span className="truncate">
+            Active rails: <span className="text-slate-200 font-medium">PayLesotho</span> (M-Pesa · EcoCash) ·{' '}
+            <span className="text-slate-200 font-medium">Khetsi Pay</span> ·{' '}
+            <span className="text-slate-200 font-medium">16-Digit OTT</span>
+          </span>
         </div>
-      </div>
-
-      {/* Sub-navigation Tabs */}
-      <div className="flex rounded-xl bg-[#121829] p-1 border border-[#1f283d] text-xs font-mono w-fit">
-        <button
-          onClick={() => setActiveSubTab('plans_vouchers')}
-          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-bold transition-colors ${
-            activeSubTab === 'plans_vouchers' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          <Ticket className="w-3.5 h-3.5" />
-          <span>Plans &amp; Vouchers</span>
-        </button>
-
-        <button
-          onClick={() => setActiveSubTab('gateways')}
-          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-bold transition-colors ${
-            activeSubTab === 'gateways' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          <CreditCard className="w-3.5 h-3.5" />
-          <span>Payment Gateways ({props.gateways.length})</span>
-        </button>
-
-        <button
-          onClick={() => setActiveSubTab('transactions')}
-          className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg font-bold transition-colors ${
-            activeSubTab === 'transactions' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
-          }`}
-        >
-          <FileText className="w-3.5 h-3.5" />
-          <span>Transaction Ledger &amp; Debugger</span>
-        </button>
       </div>
 
       {/* Sub-view Content */}

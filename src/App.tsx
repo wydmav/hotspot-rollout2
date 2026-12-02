@@ -38,6 +38,10 @@ export default function App() {
   const [isRestoringSession, setIsRestoringSession] = useState<boolean>(true);
   const [sessionExpiredReason, setSessionExpiredReason] = useState<string | null>(null);
   const [requestedNetworkSubTab, setRequestedNetworkSubTab] = useState<'portal' | 'terminal' | 'roaming' | 'bandwidth' | 'sessions' | 'leads' | 'team' | 'security' | null>(null);
+  const [requestedBillingSubTab, setRequestedBillingSubTab] = useState<'plans_vouchers' | 'gateways' | 'transactions' | null>(null);
+  const [activeNetworkSubTab, setActiveNetworkSubTab] = useState<string>('portal');
+  const [activeBillingSubTab, setActiveBillingSubTab] = useState<string>('transactions');
+  const [isSyncingSplash, setIsSyncingSplash] = useState<boolean>(false);
   const [isUserTestingPortal, setIsUserTestingPortal] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       return window.location.pathname.startsWith('/portal') ||
@@ -811,6 +815,57 @@ export default function App() {
     }
   };
 
+  const handleNavigateDestination = (
+    tab: 'dashboard' | 'fleet' | 'billing' | 'network',
+    subTab?: string
+  ) => {
+    if (tab === 'billing' && subTab) {
+      const billingSub = subTab as 'plans_vouchers' | 'gateways' | 'transactions';
+      setRequestedBillingSubTab(billingSub);
+      setActiveBillingSubTab(billingSub);
+    } else if (tab === 'network' && subTab) {
+      const networkSub = subTab as 'portal' | 'terminal' | 'roaming' | 'bandwidth' | 'sessions' | 'leads' | 'team' | 'security';
+      setRequestedNetworkSubTab(networkSub);
+      setActiveNetworkSubTab(networkSub);
+    }
+    setCurrentTab(tab);
+  };
+
+  const handleOneClickSyncSplash = async () => {
+    if (isSyncingSplash) return;
+    setIsSyncingSplash(true);
+    try {
+      const resp = await fetch('/api/portal/sync-splash-safe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (resp.ok && data?.success) {
+        const synced = Number(data.syncedCount ?? data.totalRouters ?? 0);
+        const total = Number(data.totalRouters ?? synced);
+        showToast(
+          total > 0
+            ? `Splash page synced to ${synced}/${total} routers without interrupting active guests.`
+            : data.message || 'Splash page configuration synced across fleet.'
+        );
+      } else {
+        showToast(data?.message || data?.error || 'Could not complete splash sync.');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Network error while syncing splash pages.');
+    } finally {
+      setIsSyncingSplash(false);
+    }
+  };
+
+  const currentActiveSubTab =
+    currentTab === 'billing'
+      ? activeBillingSubTab
+      : currentTab === 'network'
+        ? activeNetworkSubTab
+        : undefined;
+
   const onlineRouters = state.routers.filter(r => r.status === 'online').length;
   const totalRevenue = state.transactions
     .filter(t => t.status === 'completed')
@@ -839,7 +894,7 @@ export default function App() {
     return (
       <div
         data-admin-theme={adminTheme}
-        className="min-h-screen bg-[#080b14] text-slate-100 flex flex-col items-center justify-center gap-3 font-mono text-xs"
+        className="min-h-screen bg-[#0b0c0f] text-slate-100 flex flex-col items-center justify-center gap-3 text-xs"
       >
         <TConnectLogo withBackground className="w-12 h-12" />
         <span className="text-slate-400">Restoring T-Connect session...</span>
@@ -877,12 +932,14 @@ export default function App() {
   return (
     <div
       data-admin-theme={adminTheme}
-      className="flex h-screen bg-[#080b14] text-slate-100 overflow-hidden font-sans relative"
+      className="flex h-screen bg-[#0b0c0f] text-slate-100 overflow-hidden font-sans relative"
     >
-      {/* Streamlined 4-Section Sidebar Navigation (Filtered by Member Permissions) */}
+      {/* Grandstream × Apple Direct Navigation Sidebar (Strictly Filtered by Member Permissions) */}
       <Sidebar
         currentTab={currentTab}
+        activeSubTab={currentActiveSubTab}
         onTabChange={setCurrentTab}
+        onNavigateDestination={handleNavigateDestination}
         selectedVertical={selectedVertical}
         onVerticalChange={setSelectedVertical}
         onlineRouterCount={onlineRouters}
@@ -900,7 +957,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setIsSidebarOpen(true)}
-          className="fixed bottom-5 left-5 z-40 p-2.5 bg-[#f05e17] hover:bg-[#d94c0b] text-white rounded-xl shadow-2xl flex items-center justify-center border border-white/20 transition-all cursor-pointer animate-in fade-in duration-150"
+          className="fixed bottom-5 left-5 z-40 p-2.5 bg-[#f05e17] hover:bg-[#d94c0b] text-white rounded-xl shadow-lg flex items-center justify-center transition-colors cursor-pointer"
           title="Open navigation"
           aria-label="Open navigation"
         >
@@ -909,10 +966,14 @@ export default function App() {
       )}
 
       {/* Main Workspace Frame */}
-      <div className="flex-1 flex flex-col min-w-0 bg-[#080b14] overflow-hidden">
+      <div className="flex-1 flex flex-col min-w-0 bg-[#0b0c0f] overflow-hidden">
         {/* Top Header */}
         <Header
           currentTab={currentTab}
+          activeSubTab={currentActiveSubTab}
+          onOpenUserPortal={() => setIsUserTestingPortal(true)}
+          onOneClickSyncSplash={handleOneClickSyncSplash}
+          isSyncingSplash={isSyncingSplash}
           alerts={state.alerts}
           onAcknowledgeAlert={handleAcknowledgeAlert}
           onToggleSidebar={() => setIsSidebarOpen((prev) => !prev)}
@@ -932,6 +993,7 @@ export default function App() {
           onOpenTeamDashboard={() => {
             if (isTrueSuperAdminAccount(authSession.user)) {
               setRequestedNetworkSubTab('team');
+              setActiveNetworkSubTab('team');
               setCurrentTab('network');
             }
           }}
@@ -946,8 +1008,12 @@ export default function App() {
             storage.switchRole(role);
             setEffectiveRole(role);
             if (role === 'Collaborator') {
+              setRequestedNetworkSubTab('portal');
+              setActiveNetworkSubTab('portal');
               setCurrentTab('network');
             } else if (role === 'Finance') {
+              setRequestedBillingSubTab('transactions');
+              setActiveBillingSubTab('transactions');
               setCurrentTab('billing');
             } else if (role === 'Tech') {
               setCurrentTab('fleet');
@@ -976,36 +1042,31 @@ export default function App() {
           onToggleTheme={handleToggleTheme}
         />
 
-        {/* Role Preview Active Banner / Owner Impersonator */}
+        {/* Role Preview Active Banner */}
         {effectiveRole !== authSession.user.role && (
-          <div className="bg-[#f05e17]/15 border-b border-[#f05e17]/40 px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 font-mono text-xs text-white shadow-md">
-            <div className="flex items-center gap-2.5">
-              <Eye className="w-4 h-4 text-[#f05e17] shrink-0" />
+          <div className="bg-[#f05e17]/10 border-b border-[#f05e17]/30 px-5 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-white">
+            <div className="flex items-center gap-2">
+              <Eye className="w-3.5 h-3.5 text-[#f05e17] shrink-0" />
               <span>
-                <strong>Owner Role Impersonator:</strong> Viewing interface as{' '}
-                <strong className="text-[#f05e17] px-1.5 py-0.5 rounded bg-[#f05e17]/20 border border-[#f05e17]/30">
-                  {effectiveRole}
-                </strong>
+                Previewing as <strong className="text-[#f05e17]">{effectiveRole}</strong>
                 {authSession.user.role === 'Owner' && (
-                  <span className="text-slate-400 ml-2 hidden sm:inline">
-                    (Owner can switch into any role at will)
+                  <span className="text-slate-400 ml-1.5 hidden sm:inline">
+                    · Switch back anytime
                   </span>
                 )}
               </span>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  storage.switchRole(authSession.user.role);
-                  setEffectiveRole(authSession.user.role);
-                  showToast(`Restored role to ${authSession.user.role}.`);
-                }}
-                className="text-xs px-2.5 py-1 rounded-md bg-[#f05e17] hover:bg-[#d94c0b] text-white font-bold transition-colors cursor-pointer"
-              >
-                Revert to {authSession.user.role}
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                storage.switchRole(authSession.user.role);
+                setEffectiveRole(authSession.user.role);
+                showToast(`Restored role to ${authSession.user.role}.`);
+              }}
+              className="text-xs px-2.5 py-1 rounded-lg bg-[#f05e17] hover:bg-[#d94c0b] text-white font-medium transition-colors cursor-pointer"
+            >
+              Revert to {authSession.user.role}
+            </button>
           </div>
         )}
 
@@ -1020,10 +1081,15 @@ export default function App() {
               vouchers={state.vouchers}
               selectedVertical={selectedVertical}
               onNavigateTab={(tab) => {
-                // map legacy deep navigation to the 4 streamlined tabs
-                if (tab === 'adoption') setCurrentTab('fleet');
-                else if (tab === 'plans_vouchers' || tab === 'gateways' || tab === 'transactions') setCurrentTab('billing');
-                else if (tab === 'captive_portal' || tab === 'roaming' || tab === 'bandwidth_filter' || tab === 'team_rbac' || tab === 'security') setCurrentTab('network');
+                if (tab === 'adoption') handleNavigateDestination('fleet');
+                else if (tab === 'plans_vouchers') handleNavigateDestination('billing', 'plans_vouchers');
+                else if (tab === 'gateways') handleNavigateDestination('billing', 'gateways');
+                else if (tab === 'transactions') handleNavigateDestination('billing', 'transactions');
+                else if (tab === 'captive_portal') handleNavigateDestination('network', 'portal');
+                else if (tab === 'roaming') handleNavigateDestination('network', 'roaming');
+                else if (tab === 'bandwidth_filter') handleNavigateDestination('network', 'bandwidth');
+                else if (tab === 'team_rbac') handleNavigateDestination('network', 'team');
+                else if (tab === 'security') handleNavigateDestination('network', 'security');
                 else setCurrentTab(tab);
               }}
               currency="M"
@@ -1061,6 +1127,10 @@ export default function App() {
               voucherThreshold={voucherThreshold}
               onUpdateVoucherThreshold={handleUpdateVoucherThreshold}
               onTriggerVoucherCheck={handleTriggerVoucherCheck}
+              isSuperAdmin={isTrueSuperAdminAccount(authSession.user)}
+              requestedSubTab={requestedBillingSubTab}
+              onConsumeRequestedSubTab={() => setRequestedBillingSubTab(null)}
+              onActiveSubTabChange={(sub) => setActiveBillingSubTab(sub)}
             />
           )}
 
@@ -1093,6 +1163,7 @@ export default function App() {
               effectiveRole={effectiveRole}
               requestedSubTab={requestedNetworkSubTab}
               onConsumeRequestedSubTab={() => setRequestedNetworkSubTab(null)}
+              onActiveSubTabChange={(sub) => setActiveNetworkSubTab(sub)}
             />
           )}
         </main>
@@ -1118,33 +1189,35 @@ export default function App() {
 
       {/* Biometric Verification Modal */}
       {showBiometricModal && (
-        <div className="fixed inset-0 bg-black/75 flex items-center justify-center p-4 z-50">
-          <div className="bg-[#0c101c] border border-[#232d42] rounded-2xl w-full max-w-sm p-6 text-center space-y-4 shadow-2xl">
-            <div className="w-16 h-16 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 mx-auto flex items-center justify-center">
-              <Fingerprint className="w-9 h-9 animate-pulse" />
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 z-50">
+          <div className="bg-[#13151a] border border-[#242731] rounded-2xl w-full max-w-sm p-6 text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-500 mx-auto flex items-center justify-center">
+              <Fingerprint className="w-7 h-7" />
             </div>
 
             <div>
-              <h3 className="text-base font-extrabold text-white">Touch ID / Passkey Authentication</h3>
-              <p className="text-xs text-slate-400 font-mono mt-1">
-                Touch your fingerprint sensor or verify with Face ID to confirm administrative session identity.
+              <h3 className="text-base font-semibold text-white">Touch ID / Passkey</h3>
+              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                Verify with Touch ID, Face ID, or a hardware passkey to confirm your administrative session.
               </p>
             </div>
 
             <div className="pt-2 flex justify-center gap-2">
               <button
+                type="button"
                 onClick={() => {
                   setBiometricActive(true);
                   setShowBiometricModal(false);
                   showToast('Biometric session authenticated via Secure Enclave.');
                 }}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-xs font-bold rounded-lg shadow-sm"
+                className="px-4 py-2 bg-[#f05e17] hover:bg-[#d94c0b] text-white text-xs font-semibold rounded-lg transition-colors cursor-pointer"
               >
-                Simulate Passkey Match
+                Verify Passkey
               </button>
               <button
+                type="button"
                 onClick={() => setShowBiometricModal(false)}
-                className="px-3 py-2 bg-[#161d31] hover:bg-[#202942] border border-[#232d42] text-slate-300 font-mono text-xs rounded-lg"
+                className="px-3.5 py-2 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-300 text-xs font-medium rounded-lg transition-colors cursor-pointer"
               >
                 Cancel
               </button>
@@ -1319,9 +1392,9 @@ export default function App() {
 
       {/* Global Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 bg-[#161d31] border border-[#f05e17]/50 text-white px-4 py-2.5 rounded-xl shadow-2xl z-50 flex items-center gap-2.5 font-mono text-xs animate-bounce">
+        <div className="fixed bottom-6 right-6 bg-[#13151a] border border-[#242731] text-white px-4 py-2.5 rounded-xl shadow-2xl z-50 flex items-center gap-2.5 text-xs animate-in fade-in slide-in-from-bottom-2 duration-200">
           <CheckCircle2 className="w-4 h-4 text-[#f05e17] shrink-0" />
-          <span>{toastMessage}</span>
+          <span className="font-medium">{toastMessage}</span>
         </div>
       )}
     </div>

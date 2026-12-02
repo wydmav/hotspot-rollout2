@@ -232,7 +232,7 @@ export interface CaptivePortalLead {
   status: 'active' | 'expired';
   accessType?: 'free' | 'paid';
   mode?: string;
-  paymentMethod?: 'mpesa' | 'ecocash' | 'ottvoucher' | 'free_wifi';
+  paymentMethod?: 'mpesa' | 'ecocash' | 'ottvoucher' | 'khetsi' | 'free_wifi';
   paymentMethodLabel?: string;
   planName?: string;
   amount?: number;
@@ -252,7 +252,7 @@ export interface CaptivePortalLead {
   lastSeenAt?: string;
 }
 
-export type GatewayProvider = 'ottvoucher' | 'ecocash' | 'paylesotho' | string;
+export type GatewayProvider = 'ottvoucher' | 'ecocash' | 'paylesotho' | 'khetsi' | string;
 
 export interface GatewayConfig {
   provider: GatewayProvider;
@@ -282,6 +282,12 @@ export interface GatewayConfig {
   ottBearerToken?: string;
   webhookSecret: string;
   webhookUrl: string;
+  clientId?: string;
+  clientSecret?: string;
+  billerCode?: string;
+  showOnLiveSplash?: boolean;
+  outboundPushUrl?: string;
+  requireHmacSignature?: boolean;
   lastTestAt?: string;
   lastTestStatus?: 'success' | 'failed';
   lastTestMessage?: string;

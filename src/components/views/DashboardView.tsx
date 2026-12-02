@@ -345,6 +345,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         rec.authMode === 'voucher' ||
         rec.paymentMethod === 'mpesa' ||
         rec.paymentMethod === 'ecocash' ||
+        rec.paymentMethod === 'khetsi' ||
         rec.paymentMethod === 'ottvoucher' ||
         (Number(rec.amount) || 0) > 0
           ? 'paid'
@@ -570,6 +571,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let mpesaRev = 0;
     let ecocashCount = 0;
     let ecocashRev = 0;
+    let khetsiCount = 0;
+    let khetsiRev = 0;
     let ottCount = 0;
     let ottRev = 0;
 
@@ -579,6 +582,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         item.accessType === 'paid' ||
         methodRaw === 'mpesa' ||
         methodRaw === 'ecocash' ||
+        methodRaw === 'khetsi' ||
         methodRaw === 'ottvoucher' ||
         (Number(item.amount) || 0) > 0;
 
@@ -593,6 +597,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         } else if (methodRaw === 'ecocash') {
           ecocashCount++;
           ecocashRev += amt;
+        } else if (methodRaw === 'khetsi') {
+          khetsiCount++;
+          khetsiRev += amt;
         } else {
           ottCount++;
           ottRev += amt;
@@ -601,7 +608,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }
 
     // Reconcile any completed transactions not yet in guestEvents
-    const TotalPaidRev = Math.max(totalRevenue, mpesaRev + ecocashRev + ottRev);
+    const TotalPaidRev = Math.max(totalRevenue, mpesaRev + ecocashRev + khetsiRev + ottRev);
 
     return {
       totalLeads: freeCount + paidCount,
@@ -612,6 +619,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       mpesaRev,
       ecocashCount,
       ecocashRev,
+      khetsiCount,
+      khetsiRev,
       ottCount,
       ottRev
     };
@@ -644,6 +653,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         ev.accessType === 'paid' ||
         methodRaw === 'mpesa' ||
         methodRaw === 'ecocash' ||
+        methodRaw === 'khetsi' ||
         methodRaw === 'ottvoucher' ||
         amountVal > 0;
       if (!isPaidEv) continue;
@@ -657,6 +667,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           ? 'paylesotho'
           : methodRaw === 'ecocash'
           ? 'ecocash'
+          : methodRaw === 'khetsi'
+          ? 'khetsi'
           : 'ottvoucher';
 
       const normalizedVertical: VerticalType =
@@ -723,16 +735,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6 font-sans">
-      {/* Clean Header Bar */}
+      {/* Calm Overview Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-extrabold text-white tracking-tight">
-            T-Connect Live Network &amp; Revenue Overview
+          <h1 className="text-xl font-semibold text-white tracking-tight">
+            Fleet Overview
           </h1>
-          <p className="text-xs text-slate-400 font-mono mt-0.5">
+          <p className="text-xs text-slate-400 mt-0.5">
             {selectedVertical === 'all'
-              ? '100% Real-Time Telemetry · Live Connected & Disconnected Guest Sessions · Router Health · Verified Revenue'
-              : `Scoped view: ${selectedVertical.toUpperCase()} vertical deployment`}
+              ? 'Live guest sessions, router watchdog telemetry, and verified revenue across all sites'
+              : `Filtered to ${selectedVertical} sites`}
           </p>
         </div>
 
@@ -740,7 +752,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <button
             type="button"
             onClick={async () => {
-              setFreeModeSyncToast('Syncing 24h seamless auto-reconnect & splash page to adopted routers...');
+              setFreeModeSyncToast('Syncing splash page & 24h auto-reconnect rules to adopted routers...');
               try {
                 const res = await fetch('/api/portal/sync-splash-safe', {
                   method: 'POST',
@@ -749,7 +761,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 });
                 const data = await res.json();
                 if (data?.success) {
-                  setFreeModeSyncToast(data.message || `Synced 24h seamless auto-reconnect & splash page to ${data.syncedRouters ?? 0} router(s).`);
+                  setFreeModeSyncToast(data.message || `Synced splash page to ${data.syncedRouters ?? 0} router(s).`);
                 } else {
                   setFreeModeSyncToast('Sync completed.');
                 }
@@ -758,37 +770,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               }
               setTimeout(() => setFreeModeSyncToast(null), 5000);
             }}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-300 rounded-lg text-[11px] font-mono font-bold transition-all cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-200 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
             title="Safely push updated hotspot/login.html and 24-Hour Seamless Auto-Reconnect rules to all adopted routers without dropping active sessions"
           >
-            <Zap className="w-3.5 h-3.5 text-cyan-400" />
-            <span>One-Click Sync Splash (24h)</span>
+            <Zap className="w-3.5 h-3.5 text-[#f05e17]" />
+            <span>Sync Splash (24h)</span>
           </button>
 
           <button
             type="button"
             onClick={() => void fetchGuestRegistry()}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#161d31] hover:bg-[#202942] border border-[#232d42] text-slate-200 rounded-lg text-[11px] font-mono font-bold transition-all cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-200 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
           >
-            <RefreshCw className="w-3.5 h-3.5 text-cyan-400" />
-            <span>Refresh Live Telemetry</span>
+            <RefreshCw className="w-3.5 h-3.5 text-slate-400" />
+            <span>Refresh</span>
           </button>
 
           {confirmResetModal ? (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-rose-950/80 border border-rose-500/50 rounded-lg text-xs font-mono">
-              <span className="text-rose-200 text-[11px] font-bold">Reset all live telemetry to 0?</span>
+            <div className="flex items-center gap-1.5 px-2.5 py-1 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs">
+              <span className="text-rose-300 font-medium">Reset live telemetry to 0?</span>
               <button
                 type="button"
                 disabled={isResettingLiveData}
                 onClick={handleResetAllLiveTelemetry}
-                className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer"
+                className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium cursor-pointer"
               >
-                {isResettingLiveData ? 'Resetting...' : 'Confirm Reset'}
+                {isResettingLiveData ? 'Resetting...' : 'Confirm'}
               </button>
               <button
                 type="button"
                 onClick={() => setConfirmResetModal(false)}
-                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] cursor-pointer"
+                className="px-2 py-0.5 rounded bg-[#1a1d24] hover:bg-[#232732] text-slate-300 text-[11px] cursor-pointer"
               >
                 Cancel
               </button>
@@ -797,197 +809,201 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button
               type="button"
               onClick={() => setConfirmResetModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-300 rounded-lg text-[11px] font-mono font-bold transition-all cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-rose-500/10 border border-[#242731] hover:border-rose-500/30 text-slate-300 hover:text-rose-300 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
               title="Reset Leads, Reconciled Revenue, Session Duration & Live Auth Sessions to 0"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Live Data (0 Slate)</span>
+              <span>Reset Live Data</span>
             </button>
           )}
         </div>
       </div>
 
       {freeModeSyncToast && (
-        <div className="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-mono font-bold">
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 text-xs font-medium">
           {freeModeSyncToast}
         </div>
       )}
 
       {/* ================================================================= */}
       {/* 5 REAL-TIME FINANCE & COMMERCIAL ATTRIBUTION KPI CARDS            */}
-      {/* (Total Leads, Free Mode Leads, Paid Revenue, M-Pesa, EcoCash/OTT) */}
       {/* ================================================================= */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
-        <div className="bg-[#0f1422] border border-[#232d42] rounded-2xl p-4">
-          <div className="flex items-center justify-between text-slate-400 text-[11px] font-mono uppercase">
-            <span>Total Leads Captured</span>
-            <Users className="w-4 h-4 text-[#f05e17]" />
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>Total Leads</span>
+            <Users className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="text-2xl font-black text-white font-mono mt-1.5 tabular-nums">
+          <div className="text-2xl font-semibold text-white font-mono mt-2 tabular-nums tracking-tight">
             {commercialSummary.totalLeads}
           </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            {commercialSummary.freeCount} Free &middot; {commercialSummary.paidCount} Paid
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+            {commercialSummary.freeCount} free · {commercialSummary.paidCount} paid
           </div>
         </div>
 
-        <div className="bg-[#0f1422] border border-cyan-500/30 rounded-2xl p-4">
-          <div className="flex items-center justify-between text-cyan-300 text-[11px] font-mono uppercase">
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
             <span>Free Mode Leads</span>
-            <Zap className="w-4 h-4 text-cyan-400" />
+            <Zap className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="text-2xl font-black text-cyan-400 font-mono mt-1.5 tabular-nums">
+          <div className="text-2xl font-semibold text-white font-mono mt-2 tabular-nums tracking-tight">
             {commercialSummary.freeCount}
           </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            Step 1 Lead &rarr; Login for free
+          <div className="text-xs text-slate-400 mt-1">
+            24-hour complimentary access
           </div>
         </div>
 
-        <div className="bg-[#0f1422] border border-emerald-500/30 rounded-2xl p-4">
-          <div className="flex items-center justify-between text-emerald-300 text-[11px] font-mono uppercase">
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
             <span>Mobile Revenue</span>
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            <ShieldCheck className="w-4 h-4 text-emerald-500" />
           </div>
-          <div className="text-2xl font-black text-emerald-400 font-mono mt-1.5 tabular-nums">
+          <div className="text-2xl font-semibold text-emerald-400 font-mono mt-2 tabular-nums tracking-tight">
             {currency}{commercialSummary.paidRevenue.toFixed(2)}
           </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            {commercialSummary.paidCount} paid sessions (M-Pesa, EcoCash &amp; OTT)
+          <div className="text-xs text-slate-400 mt-1">
+            {commercialSummary.paidCount} paid sessions
           </div>
         </div>
 
-        <div className="bg-[#0f1422] border border-red-500/30 rounded-2xl p-4">
-          <div className="flex items-center justify-between text-red-300 text-[11px] font-mono uppercase">
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
             <span>M-Pesa</span>
-            <Smartphone className="w-4 h-4 text-red-400" />
+            <Smartphone className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="text-2xl font-black text-red-400 font-mono mt-1.5 tabular-nums">
+          <div className="text-2xl font-semibold text-white font-mono mt-2 tabular-nums tracking-tight">
             {currency}{commercialSummary.mpesaRev.toFixed(2)}
           </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            {commercialSummary.mpesaCount} M-Pesa sessions
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+            {commercialSummary.mpesaCount} {commercialSummary.mpesaCount === 1 ? 'session' : 'sessions'}
           </div>
         </div>
 
-        <div className="bg-[#0f1422] border border-blue-500/30 rounded-2xl p-4">
-          <div className="flex items-center justify-between text-blue-300 text-[11px] font-mono uppercase">
-            <span>EcoCash &amp; Direct OTT</span>
-            <Smartphone className="w-4 h-4 text-blue-400" />
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>EcoCash, Khetsi &amp; OTT</span>
+            <Smartphone className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="text-2xl font-black text-blue-400 font-mono mt-1.5 tabular-nums">
-            {currency}{(commercialSummary.ecocashRev + commercialSummary.ottRev).toFixed(2)}
+          <div className="text-2xl font-semibold text-white font-mono mt-2 tabular-nums tracking-tight">
+            {currency}{(commercialSummary.ecocashRev + commercialSummary.khetsiRev + commercialSummary.ottRev).toFixed(2)}
           </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            {commercialSummary.ecocashCount} EcoCash ({currency}{commercialSummary.ecocashRev.toFixed(0)}) &middot; {commercialSummary.ottCount} OTT PIN
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+            {commercialSummary.ecocashCount} EcoCash · {commercialSummary.khetsiCount} Khetsi · {commercialSummary.ottCount} OTT
           </div>
         </div>
       </div>
 
       {/* ================================================================= */}
-      {/* 4 REAL-DATA KPI CARDS                                             */}
+      {/* 4 OPERATIONAL HEALTH KPI CARDS                                    */}
       {/* ================================================================= */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {/* KPI 1: Verified Reconciled Revenue */}
-        <div className="bg-[#0f1422] p-4 rounded-xl border border-[#232d42] space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs font-mono">
-            <span>VERIFIED REVENUE</span>
+        <div className="bg-[#13151a] p-4 rounded-xl border border-[#242731] space-y-2.5">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>Verified Revenue</span>
             <DollarSign className="w-4 h-4 text-[#f05e17]" />
           </div>
-          <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-extrabold text-white font-mono tabular-nums">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-2xl font-semibold text-white font-mono tabular-nums tracking-tight">
               {currency}{totalRevenue.toFixed(2)}
             </span>
-            <span className="text-xs font-mono text-emerald-400 font-bold">
-              {completedTransactions.length} Verified
+            <span className="text-xs font-medium text-emerald-500 tabular-nums">
+              {completedTransactions.length} verified
             </span>
           </div>
-          <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono pt-1 border-t border-[#1b233a]">
-            <span>Settled ledger only</span>
+          <div className="flex items-center justify-between text-xs text-slate-400 pt-2 border-t border-[#242731]">
+            <span>Settled ledger</span>
             <button
               type="button"
-              onClick={() => onNavigateTab('billing')}
-              className="text-[#f05e17] hover:underline font-bold cursor-pointer"
+              onClick={() => onNavigateTab('transactions')}
+              className="text-[#f05e17] hover:underline font-medium cursor-pointer"
             >
-              View Plans &rarr;
+              Open Ledger &rarr;
             </button>
           </div>
         </div>
 
         {/* KPI 2: Connected vs. Disconnected Devices */}
-        <div className="bg-[#0f1422] p-4 rounded-xl border border-[#232d42] space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs font-mono">
-            <span>GUEST DEVICES (LIVE)</span>
-            <Users className="w-4 h-4 text-cyan-400" />
+        <div className="bg-[#13151a] p-4 rounded-xl border border-[#242731] space-y-2.5">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>Guest Devices</span>
+            <Users className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="flex items-baseline justify-between">
-            <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-extrabold text-emerald-400 font-mono tabular-nums">
+          <div className="flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-1.5">
+              <span className="text-2xl font-semibold text-emerald-400 font-mono tabular-nums tracking-tight">
                 {connectedDevices.length}
               </span>
-              <span className="text-xs font-mono text-emerald-300 font-bold">Connected</span>
+              <span className="text-xs text-slate-400">connected</span>
             </div>
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-lg font-extrabold text-rose-400 font-mono tabular-nums">
+            <div className="flex items-baseline gap-1">
+              <span className="text-base font-semibold text-slate-300 font-mono tabular-nums">
                 {disconnectedDevices.length}
               </span>
-              <span className="text-[11px] font-mono text-rose-300">Disconnected</span>
+              <span className="text-xs text-slate-500">ended</span>
             </div>
           </div>
-          <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono pt-1 border-t border-[#1b233a]">
-            <span>Paid: <strong className="text-amber-300">{paidDevices.length}</strong></span>
-            <span>Free 24h: <strong className="text-cyan-300">{freeDevices.length}</strong></span>
+          <div className="flex items-center justify-between text-xs text-slate-400 pt-2 border-t border-[#242731] tabular-nums">
+            <span>Paid: <strong className="text-slate-200 font-medium">{paidDevices.length}</strong></span>
+            <span>Free 24h: <strong className="text-slate-200 font-medium">{freeDevices.length}</strong></span>
           </div>
         </div>
 
         {/* KPI 3: MikroTik Fleet Health & Watchdog */}
-        <div className="bg-[#0f1422] p-4 rounded-xl border border-[#232d42] space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs font-mono">
-            <span>MIKROTIK FLEET HEALTH</span>
-            <Server className="w-4 h-4 text-purple-400" />
+        <div className="bg-[#13151a] p-4 rounded-xl border border-[#242731] space-y-2.5">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>Router Fleet Health</span>
+            <Server className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-extrabold text-white font-mono tabular-nums">
-              {onlineRoutersCount}/{filteredRouters.length} Online
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-2xl font-semibold text-white font-mono tabular-nums tracking-tight">
+              {onlineRoutersCount}/{filteredRouters.length}
             </span>
             <span
-              className={`text-xs font-mono font-bold ${
-                offlineRoutersCount > 0 ? 'text-rose-400' : 'text-emerald-400'
+              className={`text-xs font-medium ${
+                offlineRoutersCount > 0 ? 'text-rose-400' : 'text-emerald-500'
               }`}
             >
-              {offlineRoutersCount > 0 ? `${offlineRoutersCount} Offline` : '100% Healthy'}
+              {offlineRoutersCount > 0 ? `${offlineRoutersCount} offline` : 'All online'}
             </span>
           </div>
-          <div className="flex items-center justify-between pt-1 border-t border-[#1b233a] text-[11px] font-mono">
-            <span className="text-slate-500">30s Deadman Watchdog</span>
+          <div className="flex items-center justify-between pt-2 border-t border-[#242731] text-xs">
+            <span className="text-slate-400">30s watchdog</span>
             <button
               type="button"
               onClick={() => onNavigateTab('fleet')}
-              className="text-emerald-400 hover:text-emerald-300 font-bold flex items-center gap-1 cursor-pointer"
+              className="text-[#f05e17] hover:underline font-medium cursor-pointer"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
               Inspect Fleet &rarr;
             </button>
           </div>
         </div>
 
         {/* KPI 4: Active Monetization & Hotspot Plans */}
-        <div className="bg-[#0f1422] p-4 rounded-xl border border-[#232d42] space-y-2">
-          <div className="flex items-center justify-between text-slate-400 text-xs font-mono">
-            <span>MONETIZATION &amp; PLANS</span>
-            <Activity className="w-4 h-4 text-emerald-400" />
+        <div className="bg-[#13151a] p-4 rounded-xl border border-[#242731] space-y-2.5">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>Plans &amp; Pricing</span>
+            <Activity className="w-4 h-4 text-slate-400" />
           </div>
-          <div className="flex items-baseline justify-between">
-            <span className="text-2xl font-extrabold text-white font-mono tabular-nums">
+          <div className="flex items-baseline justify-between gap-2">
+            <span className="text-2xl font-semibold text-white font-mono tabular-nums tracking-tight">
               {plans.length} Tiers
             </span>
-            <span className="text-xs font-mono text-cyan-400 font-bold">
-              {plans.map(p => `${currency}${p.price}`).join(' / ')}
+            <span className="text-xs font-mono text-slate-300 font-medium truncate">
+              {plans.map(p => `${currency}${p.price}`).join(' · ')}
             </span>
           </div>
-          <div className="flex items-center justify-between pt-1 border-t border-[#1b233a] text-[11px] font-mono text-slate-400">
-            <span>No Device Limit Cap</span>
-            <span className="text-emerald-400 font-bold">PCQ + FastTrack</span>
+          <div className="flex items-center justify-between pt-2 border-t border-[#242731] text-xs text-slate-400">
+            <span>PCQ + FastTrack</span>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('plans_vouchers')}
+              className="text-[#f05e17] hover:underline font-medium cursor-pointer"
+            >
+              Manage &rarr;
+            </button>
           </div>
         </div>
       </div>
@@ -995,34 +1011,31 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* ================================================================= */}
       {/* CONNECTED & DISCONNECTED DEVICES + LIVE TIME REMAINING & VENUE    */}
       {/* ================================================================= */}
-      <div className="bg-[#0f1422] border border-[#232d42] rounded-2xl p-4 sm:p-5 space-y-4">
+      <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <Wifi className="w-4 h-4 text-emerald-400" />
-              <h3 className="text-sm font-extrabold text-white tracking-wide">
-                Connected &amp; Disconnected Devices — Live Session Countdown &amp; Venue Tracker
-              </h3>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-mono font-bold">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                Total Connected: {connectedDevices.length} {connectedDevices.length === 1 ? 'Device' : 'Devices'}
-              </span>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 text-xs font-mono font-bold">
-                Total Data: {formatDataBytes(totalDataConsumedBytes)}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Wifi className="w-4 h-4 text-[#f05e17]" />
+                <span>Guest Sessions</span>
+              </h2>
+              <span className="text-xs text-slate-400 tabular-nums">
+                <strong className="text-emerald-500 font-medium">{connectedDevices.length}</strong> connected ·{' '}
+                <strong className="text-slate-200 font-medium font-mono">{formatDataBytes(totalDataConsumedBytes)}</strong> total data
               </span>
             </div>
-            <p className="text-xs text-slate-400 font-mono mt-0.5">
-              Paid Mode shows remaining subscription time &amp; exact venue where voucher was bought &middot; Free Mode shows time left in 24-hour window &amp; data consumed
+            <p className="text-xs text-slate-400 mt-0.5">
+              Live remaining time, data consumption, and venue attribution across paid and free sessions
             </p>
           </div>
 
-          {/* Filter Pills */}
-          <div className="flex flex-wrap items-center gap-1.5">
+          {/* Segmented Filter Control */}
+          <div className="inline-flex flex-wrap items-center gap-1 bg-[#1a1d24] p-1 rounded-lg border border-[#242731]">
             {[
-              { id: 'all', label: `All Devices (${unifiedDevices.length})` },
+              { id: 'all', label: `All (${unifiedDevices.length})` },
               { id: 'connected', label: `Connected (${connectedDevices.length})` },
-              { id: 'disconnected', label: `Disconnected (${disconnectedDevices.length})` },
-              { id: 'paid', label: `Paid Plans (${paidDevices.length})` },
+              { id: 'disconnected', label: `Ended (${disconnectedDevices.length})` },
+              { id: 'paid', label: `Paid (${paidDevices.length})` },
               { id: 'free', label: `Free 24h (${freeDevices.length})` }
             ].map((tab) => (
               <button
@@ -1032,10 +1045,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   setDeviceFilter(tab.id as any);
                   setDevicePage(1);
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold border transition-all cursor-pointer ${
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                   deviceFilter === tab.id
-                    ? 'bg-[#f05e17] text-white border-[#f05e17]'
-                    : 'bg-[#121829] text-slate-300 border-[#232d42] hover:text-white'
+                    ? 'bg-[#f05e17] text-white'
+                    : 'text-slate-400 hover:text-white'
                 }`}
               >
                 {tab.label}
@@ -1045,60 +1058,60 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
 
         {displayedDevices.length === 0 ? (
-          <div className="p-8 rounded-xl bg-[#0a0e17] border border-[#1b233a] text-center space-y-2">
-            <WifiOff className="w-7 h-7 text-slate-500 mx-auto" />
-            <div className="text-xs font-mono font-bold text-slate-300">
-              No {deviceFilter === 'all' ? '' : deviceFilter.toUpperCase()} guest devices recorded yet
+          <div className="p-8 rounded-xl bg-[#0b0c0f] border border-[#242731] text-center space-y-2">
+            <WifiOff className="w-6 h-6 text-slate-500 mx-auto" />
+            <div className="text-sm font-medium text-slate-300">
+              No {deviceFilter === 'all' ? '' : `${deviceFilter} `}guest sessions recorded yet
             </div>
-            <p className="text-[11px] font-mono text-slate-500 max-w-md mx-auto">
-              When guests authenticate via the Captive Portal in Paid Mode (OTT Voucher / PayLesotho) or Free 24h Mode, their live countdown, data consumed, and venue appear here automatically.
+            <p className="text-xs text-slate-400 max-w-md mx-auto">
+              When guests authenticate through the Captive Portal in Paid Mode or Free 24h Mode, their live countdown, data usage, and venue appear here automatically.
             </p>
           </div>
         ) : (
-          <div className="space-y-2">
-            <div className="overflow-x-auto max-h-[600px] overflow-y-auto rounded-xl border border-[#1a2236]">
+          <div className="space-y-3">
+            <div className="overflow-x-auto max-h-[600px] overflow-y-auto rounded-xl border border-[#242731]">
               <table className="w-full text-left border-collapse">
-                <thead className="sticky top-0 z-10 bg-[#0f1422]">
-                  <tr className="border-b border-[#1f283d] text-[10px] font-mono uppercase text-slate-400">
-                    <th className="py-2.5 px-3">Subscriber &amp; Device</th>
-                    <th className="py-2.5 px-3">Connection Status</th>
-                    <th className="py-2.5 px-3">Mode &amp; Hotspot Plan</th>
-                    <th className="py-2.5 px-3">Data Consumed</th>
-                    <th className="py-2.5 px-3">Time Left (Live Countdown)</th>
-                    <th className="py-2.5 px-3">Hotspot Venue &amp; Router</th>
-                    <th className="py-2.5 px-3 text-right">Action</th>
+                <thead className="sticky top-0 z-10 bg-[#1a1d24]">
+                  <tr className="border-b border-[#242731] text-[11px] font-medium text-slate-400">
+                    <th className="py-2.5 px-3.5">Subscriber &amp; Device</th>
+                    <th className="py-2.5 px-3.5">Status</th>
+                    <th className="py-2.5 px-3.5">Plan</th>
+                    <th className="py-2.5 px-3.5">Data Used</th>
+                    <th className="py-2.5 px-3.5">Time Remaining</th>
+                    <th className="py-2.5 px-3.5">Venue &amp; Router</th>
+                    <th className="py-2.5 px-3.5 text-right">Action</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#1a2236] text-xs font-mono">
+                <tbody className="divide-y divide-[#242731] text-xs">
                   {paginatedDevices.map((dev) => {
                     const isConnected = dev.status === 'connected';
                     const isPaid = dev.authMode === 'paid';
                     return (
-                      <tr key={dev.id} className="hover:bg-[#121829]/90 transition-colors">
+                      <tr key={dev.id} className="hover:bg-[#1a1d24]/70 transition-colors">
                         {/* Subscriber & MAC/IP */}
-                        <td className="py-3 px-3">
-                          <div className="font-bold text-white">{dev.guestName}</div>
-                          <div className="text-[11px] text-slate-400">
+                        <td className="py-3 px-3.5">
+                          <div className="font-semibold text-white">{dev.guestName}</div>
+                          <div className="text-[11px] text-slate-400 font-mono mt-0.5">
                             {dev.guestPhone !== '—' ? `${dev.guestPhone} · ` : ''}
-                            <span className="text-cyan-400">{dev.clientIp}</span> · {dev.clientMac}
+                            <span className="text-slate-300">{dev.clientIp}</span> · {dev.clientMac}
                           </div>
                         </td>
 
                         {/* Status */}
-                        <td className="py-3 px-3">
+                        <td className="py-3 px-3.5">
                           {isConnected ? (
-                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-extrabold">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                              CONNECTED
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-500">
+                              <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                              Connected
                             </span>
                           ) : (
                             <div className="space-y-0.5">
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[10px] font-extrabold">
-                                <span className="w-1.5 h-1.5 rounded-full bg-rose-400" />
-                                DISCONNECTED
+                              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-400">
+                                <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                                Disconnected
                               </span>
                               {dev.disconnectReason && (
-                                <div className="text-[10px] text-rose-400/90">
+                                <div className="text-[11px] text-slate-400">
                                   {dev.disconnectReason}
                                 </div>
                               )}
@@ -1107,89 +1120,87 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </td>
 
                         {/* Mode & Plan */}
-                        <td className="py-3 px-3">
+                        <td className="py-3 px-3.5">
                           {isPaid ? (
                             <div className="space-y-0.5">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-bold">
-                                PAID PLAN · {currency}{dev.amountPaid.toFixed(2)}
-                              </span>
-                              <div className="text-[11px] text-white font-bold">{dev.planName}</div>
+                              <div className="font-medium text-white">
+                                {dev.planName}{' '}
+                                <span className="font-mono text-amber-400 text-[11px] tabular-nums">
+                                  · {currency}{dev.amountPaid.toFixed(2)}
+                                </span>
+                              </div>
                               {dev.voucherCode && (
-                                <div className="text-[10px] text-slate-400">PIN: {dev.voucherCode}</div>
+                                <div className="text-[11px] font-mono text-slate-400">
+                                  PIN: {dev.voucherCode}
+                                </div>
                               )}
                             </div>
                           ) : (
                             <div className="space-y-0.5">
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-300 text-[10px] font-bold">
-                                FREE 24H MODE
-                              </span>
-                              <div className="text-[11px] text-slate-200">{dev.planName}</div>
+                              <div className="font-medium text-slate-200">{dev.planName}</div>
+                              <div className="text-[11px] text-slate-400">Free 24h access</div>
                             </div>
                           )}
                         </td>
 
                         {/* Per-Device Data Consumed */}
-                        <td className="py-3 px-3">
-                          <div className="font-extrabold text-cyan-300 text-xs tabular-nums">
+                        <td className="py-3 px-3.5 font-mono">
+                          <div className="font-semibold text-white tabular-nums">
                             {formatDataBytes(dev.bytesTotal)}
                           </div>
-                          <div className="text-[10px] text-slate-400 tabular-nums mt-0.5">
-                            &darr; {formatDataBytes(dev.bytesDown)} &middot; &uarr; {formatDataBytes(dev.bytesUp)}
+                          <div className="text-[11px] text-slate-400 tabular-nums mt-0.5">
+                            &darr; {formatDataBytes(dev.bytesDown)} · &uarr; {formatDataBytes(dev.bytesUp)}
                           </div>
                         </td>
 
                         {/* Live Countdown */}
-                        <td className="py-3 px-3">
+                        <td className="py-3 px-3.5">
                           {isConnected ? (
                             <div className="space-y-0.5">
-                              <div className="inline-flex items-center gap-1.5 text-sm font-extrabold text-emerald-400 tabular-nums">
-                                <Clock className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <div className="inline-flex items-center gap-1.5 text-xs font-semibold font-mono text-emerald-400 tabular-nums">
+                                <Clock className="w-3.5 h-3.5 shrink-0" />
                                 <span>{formatCountdownRemaining(dev.remainingSeconds)}</span>
                               </div>
-                              <div className="text-[10px] text-slate-400">
-                                {isPaid
-                                  ? 'Remaining on Paid Subscription'
-                                  : 'Remaining in 24-Hour Free Window'}
+                              <div className="text-[11px] text-slate-400">
+                                {isPaid ? 'Paid subscription' : '24h free window'}
                               </div>
                             </div>
                           ) : (
-                            <div className="text-[11px] text-slate-500">
-                              0s left · Ended{' '}
+                            <div className="text-[11px] text-slate-400 font-mono">
+                              Ended{' '}
                               {dev.disconnectedAt
                                 ? new Date(dev.disconnectedAt).toLocaleTimeString([], {
                                     hour: '2-digit',
                                     minute: '2-digit'
                                   })
-                                : 'Recently'}
+                                : 'recently'}
                             </div>
                           )}
                         </td>
 
                         {/* Hotspot Venue & Router */}
-                        <td className="py-3 px-3">
-                          <div className="flex items-center gap-1 text-white font-bold">
+                        <td className="py-3 px-3.5">
+                          <div className="flex items-center gap-1.5 text-slate-200 font-medium">
                             <MapPin className="w-3.5 h-3.5 text-[#f05e17] shrink-0" />
                             <span>
-                              {isPaid
-                                ? `Bought at: ${dev.venuePurchasedAt}`
-                                : `Venue: ${dev.siteName}`}
+                              {isPaid ? dev.venuePurchasedAt : dev.siteName}
                             </span>
                           </div>
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            Router: <strong className="text-slate-300">{dev.routerName}</strong>
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {dev.routerName}
                           </div>
                         </td>
 
                         {/* Action */}
-                        <td className="py-3 px-3 text-right">
+                        <td className="py-3 px-3.5 text-right">
                           <button
                             type="button"
                             disabled={togglingSessionId === dev.id}
                             onClick={() => void handleToggleDeviceConnection(dev)}
-                            className={`px-2.5 py-1 rounded-lg text-[10px] font-mono font-bold border transition-all cursor-pointer inline-flex items-center gap-1 ${
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
                               isConnected
-                                ? 'bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border-rose-500/30'
-                                : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
+                                ? 'bg-[#1a1d24] hover:bg-rose-500/10 text-slate-300 hover:text-rose-300 border-[#242731] hover:border-rose-500/30'
+                                : 'bg-[#1a1d24] hover:bg-emerald-500/10 text-slate-300 hover:text-emerald-300 border-[#242731] hover:border-emerald-500/30'
                             }`}
                           >
                             <Power className="w-3 h-3" />
@@ -1197,8 +1208,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               {togglingSessionId === dev.id
                                 ? '...'
                                 : isConnected
-                                ? 'Disconnect'
-                                : 'Reconnect'}
+                                  ? 'Disconnect'
+                                  : 'Reconnect'}
                             </span>
                           </button>
                         </td>
@@ -1209,35 +1220,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </table>
             </div>
 
-            {/* Bottom Pagination Footer matching Screenshot 2 ("Rows per page: 20 ▼   1-20   <   >") */}
-            <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#0a0e17] border border-[#1b233a] text-xs font-mono text-slate-300">
-              <div className="flex flex-wrap items-center gap-3 text-[11px]">
+            {/* Clean Pagination Footer */}
+            <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl bg-[#1a1d24] border border-[#242731] text-xs text-slate-400">
+              <div className="flex flex-wrap items-center gap-3 tabular-nums">
                 <span>
-                  Total Connected Devices:{' '}
-                  <strong className="text-emerald-400 font-extrabold">{connectedDevices.length}</strong>
+                  Connected: <strong className="text-emerald-500 font-semibold">{connectedDevices.length}</strong>
                 </span>
-                <span className="text-slate-600">|</span>
+                <span>·</span>
                 <span>
-                  Total Recorded:{' '}
-                  <strong className="text-white font-bold">{unifiedDevices.length}</strong>
+                  Recorded: <strong className="text-white font-semibold">{unifiedDevices.length}</strong>
                 </span>
-                <span className="text-slate-600">|</span>
+                <span>·</span>
                 <span>
-                  Fleet Data Consumed:{' '}
-                  <strong className="text-cyan-400 font-bold">{formatDataBytes(totalDataConsumedBytes)}</strong>
+                  Fleet Data: <strong className="text-white font-mono font-semibold">{formatDataBytes(totalDataConsumedBytes)}</strong>
                 </span>
               </div>
 
               <div className="flex items-center gap-4 ml-auto">
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-400">Rows per page:</span>
+                  <span>Rows:</span>
                   <select
                     value={deviceRowsPerPage}
                     onChange={(e) => {
                       setDeviceRowsPerPage(Number(e.target.value) || 20);
                       setDevicePage(1);
                     }}
-                    className="bg-[#121829] border border-[#232d42] rounded-lg px-2 py-1 text-white font-bold text-xs focus:outline-none focus:border-[#f05e17] cursor-pointer"
+                    className="bg-[#13151a] border border-[#242731] rounded-lg px-2 py-1 text-white font-medium text-xs focus:outline-none focus:border-[#f05e17] cursor-pointer"
                   >
                     {[10, 20, 50, 100].map((size) => (
                       <option key={size} value={size}>
@@ -1247,7 +1255,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   </select>
                 </div>
 
-                <span className="text-slate-200 font-bold tabular-nums">
+                <span className="text-slate-200 font-mono tabular-nums">
                   {deviceStartIndex}&ndash;{deviceEndIndex} of {displayedDevices.length}
                 </span>
 
@@ -1256,7 +1264,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     type="button"
                     disabled={safeDevicePage <= 1}
                     onClick={() => setDevicePage((p) => Math.max(1, p - 1))}
-                    className="p-1.5 rounded-lg bg-[#121829] hover:bg-[#1c253d] border border-[#232d42] text-slate-200 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+                    className="p-1.5 rounded-lg bg-[#13151a] hover:bg-[#232732] border border-[#242731] text-slate-200 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
                     title="Previous page"
                   >
                     <ChevronLeft className="w-4 h-4" />
@@ -1265,7 +1273,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     type="button"
                     disabled={safeDevicePage >= totalDevicePages}
                     onClick={() => setDevicePage((p) => Math.min(totalDevicePages, p + 1))}
-                    className="p-1.5 rounded-lg bg-[#121829] hover:bg-[#1c253d] border border-[#232d42] text-slate-200 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
+                    className="p-1.5 rounded-lg bg-[#13151a] hover:bg-[#232732] border border-[#242731] text-slate-200 disabled:opacity-35 disabled:pointer-events-none cursor-pointer transition-colors"
                     title="Next page"
                   >
                     <ChevronRight className="w-4 h-4" />
@@ -1278,55 +1286,57 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       </div>
 
       {/* ================================================================= */}
-      {/* MIKROTIK ROUTER HEALTH & WATCHDOG TABLE (100% ACCURATE TIMERS)    */}
+      {/* MIKROTIK ROUTER HEALTH & WATCHDOG TABLE                           */}
       {/* ================================================================= */}
-      <div className="bg-[#0f1422] border border-[#232d42] rounded-2xl p-4 sm:p-5 space-y-4">
+      <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Server className="w-4 h-4 text-[#f05e17]" />
-            <h3 className="text-sm font-extrabold text-white tracking-wide">
-              MikroTik Router Fleet Health &amp; Deadman Watchdog ({filteredRouters.length} Nodes)
-            </h3>
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Server className="w-4 h-4 text-[#f05e17]" />
+              <span>MikroTik Router Fleet ({filteredRouters.length})</span>
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Real-time WireGuard tunnel heartbeats, CPU/RAM load, and active access policies
+            </p>
           </div>
           <button
             type="button"
             onClick={() => onNavigateTab('fleet')}
-            className="px-3 py-1.5 rounded-lg bg-[#161d31] hover:bg-[#202942] border border-[#232d42] text-xs font-mono font-bold text-slate-200 cursor-pointer flex items-center gap-1.5"
+            className="px-3 py-1.5 rounded-lg bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-xs font-medium text-slate-200 cursor-pointer transition-colors whitespace-nowrap"
           >
-            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            <span>Open Full Fleet &amp; Terminal Console</span>
+            Manage Routers &rarr;
           </button>
         </div>
 
         {filteredRouters.length === 0 ? (
-          <div className="p-6 rounded-xl bg-[#0a0e17] border border-[#1b233a] flex flex-col sm:flex-row items-center justify-between gap-4">
-            <div className="text-xs font-mono text-slate-400">
+          <div className="p-6 rounded-xl bg-[#0b0c0f] border border-[#242731] flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="text-xs text-slate-400">
               No routers adopted in this scope yet. Adopt a physical MikroTik router to monitor live telemetry.
             </div>
             <button
               type="button"
               onClick={() => onNavigateTab('fleet')}
-              className="px-4 py-2 bg-[#f05e17] hover:bg-[#d94c0b] text-white font-mono text-xs font-bold rounded-xl cursor-pointer shrink-0 flex items-center gap-1.5"
+              className="px-4 py-2 bg-[#f05e17] hover:bg-[#d94c0b] text-white text-xs font-semibold rounded-lg cursor-pointer shrink-0 flex items-center gap-1.5"
             >
               <Radio className="w-3.5 h-3.5" />
-              <span>+ Adopt Router</span>
+              <span>Adopt Router</span>
             </button>
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto rounded-xl border border-[#242731]">
             <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-[#1f283d] text-[10px] font-mono uppercase text-slate-400">
-                  <th className="py-2.5 px-3">Router Node &amp; Venue</th>
-                  <th className="py-2.5 px-3">Scope</th>
-                  <th className="py-2.5 px-3">Status &amp; Watchdog Timer</th>
-                  <th className="py-2.5 px-3">WireGuard Tunnel</th>
-                  <th className="py-2.5 px-3">Access Policy &amp; Mode</th>
-                  <th className="py-2.5 px-3">CPU / RAM</th>
-                  <th className="py-2.5 px-3 text-right">Connected Clients</th>
+              <thead className="bg-[#1a1d24]">
+                <tr className="border-b border-[#242731] text-[11px] font-medium text-slate-400">
+                  <th className="py-2.5 px-3.5">Router &amp; Venue</th>
+                  <th className="py-2.5 px-3.5">Scope</th>
+                  <th className="py-2.5 px-3.5">Status</th>
+                  <th className="py-2.5 px-3.5">WireGuard IP</th>
+                  <th className="py-2.5 px-3.5">Access Mode</th>
+                  <th className="py-2.5 px-3.5">Resources</th>
+                  <th className="py-2.5 px-3.5 text-right">Clients</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1a2236] text-xs font-mono">
+              <tbody className="divide-y divide-[#242731] text-xs">
                 {filteredRouters.map((rt) => {
                   const isOnline = rt.status === 'online';
                   const matchedConnected = connectedDevices.filter(
@@ -1337,7 +1347,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   const liveClients = isOnline
                     ? Math.max(rt.activeSessions || 0, matchedConnected.length)
                     : 0;
-                  // Explicitly honor rt.accessMode first so PAID_ONLY routers never falsely display as Free Mode
                   const isFree =
                     rt.accessMode === 'PAID_ONLY'
                       ? false
@@ -1345,41 +1354,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         rt.accessMode === 'FREE_TRIAL_AND_PAID' ||
                         Boolean(rt.freeModeEnabled);
 
-                  const scopeMeta: Record<string, { label: string; colorClass: string }> = {
-                    hotspot: {
-                      label: '☕ Hotspots',
-                      colorClass: 'bg-orange-500/15 border-orange-500/35 text-orange-300'
-                    },
-                    stadium: {
-                      label: '🏟️ Stadiums',
-                      colorClass: 'bg-purple-500/15 border-purple-500/35 text-purple-300'
-                    },
-                    community: {
-                      label: '🏡 Villages',
-                      colorClass: 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
-                    },
-                    village: {
-                      label: '🏡 Villages',
-                      colorClass: 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
-                    },
-                    bus: {
-                      label: '🚌 Buses',
-                      colorClass: 'bg-blue-500/15 border-blue-500/35 text-blue-300'
-                    },
-                    park: {
-                      label: '🌲 Parks',
-                      colorClass: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
-                    }
+                  const scopeLabelMap: Record<string, string> = {
+                    hotspot: 'Hotspot',
+                    stadium: 'Stadium',
+                    community: 'Village',
+                    village: 'Village',
+                    bus: 'Bus',
+                    park: 'Park',
                   };
-                  const resolvedScope = scopeMeta[rt.vertical || 'hotspot'] || scopeMeta.hotspot;
+                  const resolvedScopeLabel = scopeLabelMap[rt.vertical || 'hotspot'] || 'Hotspot';
 
                   return (
-                    <tr key={rt.id} className="hover:bg-[#121829]/90 transition-colors">
-                      <td className="py-3 px-3">
-                        <div className="font-bold text-white flex items-center gap-2">
+                    <tr key={rt.id} className="hover:bg-[#1a1d24]/70 transition-colors">
+                      <td className="py-3 px-3.5">
+                        <div className="font-semibold text-white flex items-center gap-2">
                           <span
                             className={`w-2 h-2 rounded-full shrink-0 ${
-                              isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-rose-500'
+                              isOnline ? 'bg-emerald-500' : 'bg-rose-500'
                             }`}
                           />
                           <span>{rt.name}</span>
@@ -1389,87 +1380,74 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-3 px-3">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-extrabold whitespace-nowrap ${resolvedScope.colorClass}`}
-                        >
-                          {resolvedScope.label}
-                        </span>
+                      <td className="py-3 px-3.5 text-slate-300 font-medium">
+                        {resolvedScopeLabel}
                       </td>
 
-                      <td className="py-3 px-3">
+                      <td className="py-3 px-3.5">
                         {isOnline ? (
                           <div className="space-y-0.5">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[10px] font-extrabold">
-                              ONLINE
-                            </span>
-                            <div className="text-[11px] text-emerald-400/90">
-                              Heartbeat: {rt.lastHeartbeat || 'Just now'}
+                            <span className="text-xs font-medium text-emerald-500">Online</span>
+                            <div className="text-[11px] text-slate-400 font-mono">
+                              {rt.lastHeartbeat || 'Just now'}
                             </div>
                           </div>
                         ) : (
                           <div className="space-y-0.5">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[10px] font-extrabold">
-                              OFFLINE
-                            </span>
-                            <div className="text-[11px] text-rose-300 font-bold">
+                            <span className="text-xs font-medium text-rose-400">Offline</span>
+                            <div className="text-[11px] text-slate-400 font-mono">
                               {rt.lastHeartbeat || 'Offline'}
-                              {rt.missedHeartbeats ? ` · ${rt.missedHeartbeats} missed beats` : ''}
+                              {rt.missedHeartbeats ? ` · ${rt.missedHeartbeats} missed` : ''}
                             </div>
                           </div>
                         )}
                       </td>
 
-                      <td className="py-3 px-3">
-                        <div className="text-sky-400 font-bold">{rt.wireguardIp || '10.99.1.50'}</div>
-                        <div className="text-[10px] text-slate-500">MTU 1420 · MSS 1360</div>
+                      <td className="py-3 px-3.5 font-mono">
+                        <div className="text-slate-200 font-medium">{rt.wireguardIp || '10.99.1.50'}</div>
+                        <div className="text-[11px] text-slate-500">MTU 1420 · MSS 1360</div>
                       </td>
 
-                      <td className="py-3 px-3">
+                      <td className="py-3 px-3.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {isFree ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10px] font-extrabold">
-                              ⚡ FREE MODE
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-extrabold">
-                              🔒 PAID MODE
-                            </span>
-                          )}
+                          <span
+                            className={`text-xs font-medium ${
+                              isFree ? 'text-emerald-500' : 'text-amber-400'
+                            }`}
+                          >
+                            {isFree ? 'Free Mode' : 'Paid Mode'}
+                          </span>
                           {rt.modeOverride && (
                             <span
-                              className="inline-flex items-center px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[9px] font-bold uppercase"
-                              title="Individual router mode override is active (protected from bulk scope toggles)"
+                              className="text-[11px] text-slate-400"
+                              title="Individual router mode override is active"
                             >
-                              Router Override
+                              · Override
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-500 mt-0.5">
-                          {isFree ? '24h Free + FastTrack + PCQ' : 'M-Pesa, EcoCash & 16-Digit OTT + PCQ'}
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          {isFree ? '24h Free + FastTrack' : 'M-Pesa, EcoCash, Khetsi & OTT'}
                         </div>
                       </td>
 
-                      <td className="py-3 px-3">
+                      <td className="py-3 px-3.5 font-mono">
                         {isOnline ? (
-                          <span className="text-slate-200">
+                          <span className="text-slate-300 tabular-nums">
                             CPU {rt.cpuLoad ?? 8}% · RAM {rt.memoryUsage ?? 22}%
                           </span>
                         ) : (
-                          <span className="text-slate-500">—</span>
+                          <span className="text-slate-500">&mdash;</span>
                         )}
                       </td>
 
-                      <td className="py-3 px-3 text-right">
+                      <td className="py-3 px-3.5 text-right font-mono">
                         <span
-                          className={`text-base font-extrabold tabular-nums ${
-                            liveClients > 0 ? 'text-cyan-400' : 'text-slate-500'
+                          className={`text-sm font-semibold tabular-nums ${
+                            liveClients > 0 ? 'text-white' : 'text-slate-500'
                           }`}
                         >
                           {liveClients}
-                        </span>
-                        <span className="text-[10px] text-slate-400 ml-1">
-                          {liveClients === 1 ? 'device' : 'devices'}
                         </span>
                       </td>
                     </tr>

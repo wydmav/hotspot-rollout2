@@ -27,6 +27,7 @@ import { GatewayConfig, GatewayProvider } from '../../types';
 import { ProviderLogo } from '../common/BrandLogos';
 import { copyToClipboard } from '../../utils/clipboard';
 import { storage } from '../../services/storage';
+import { KhetsiGatewayPanel } from './KhetsiGatewayPanel';
 
 interface GatewaysViewProps {
   gateways: GatewayConfig[];
@@ -920,34 +921,25 @@ export const GatewaysView: React.FC<GatewaysViewProps> = ({
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-extrabold text-white tracking-tight">Payment Gateway Hub (PayLesotho, 16-Digit OTT &amp; Custom Gateways)</h1>
-          <p className="text-xs text-slate-400 font-mono mt-0.5">
-            Merchant Name: <strong className="text-white">T-Connect</strong> &middot; Inspect/Unmask Live Keys, Add Custom Gateways with Logo, &amp; Ping-Gated Global Sync
+          <h1 className="text-xl font-semibold text-white tracking-tight">Payment Gateways</h1>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Merchant: <strong className="text-slate-200 font-medium">T-Connect</strong> · PayLesotho, Khetsi Pay (PostBank), and 16-Digit OTT Voucher
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 font-mono text-xs text-slate-400">
-          <button
-            type="button"
-            onClick={() => setShowAddGatewayModal(true)}
-            className="px-3.5 py-2 bg-[#f05e17] hover:bg-[#d94c0b] text-white font-extrabold rounded-lg flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>+ Add Payment Gateway</span>
-          </button>
-
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <button
             type="button"
             onClick={() => void handleRunAllPingTests()}
             disabled={isTestingAllPings}
-            className="px-3.5 py-2 bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-extrabold rounded-lg flex items-center gap-1.5 shadow-sm transition-colors cursor-pointer"
+            className="px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] disabled:opacity-50 text-slate-200 font-medium rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
             title="Run live ping & credential verification across all configured payment gateways to unlock Global Sync"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${isTestingAllPings ? 'animate-spin' : ''}`} />
-            <span>
+            <RefreshCw className={`w-3.5 h-3.5 text-slate-400 ${isTestingAllPings ? 'animate-spin' : ''}`} />
+            <span className="tabular-nums">
               {isTestingAllPings
-                ? 'Testing All Pings...'
-                : `1. Test All Gateway Pings (${verifiedGatewaysCount}/${supportedGateways.length} Passed)`}
+                ? 'Testing Pings...'
+                : `Test All Pings (${verifiedGatewaysCount}/${supportedGateways.length})`}
             </span>
           </button>
 
@@ -955,25 +947,34 @@ export const GatewaysView: React.FC<GatewaysViewProps> = ({
             type="button"
             onClick={() => void handleSyncAllRoutersFromGateway()}
             disabled={isSyncingFleet || !allGatewaysPingVerified}
-            className={`px-3.5 py-2 font-extrabold rounded-lg flex items-center gap-1.5 shadow-sm transition-colors ${
+            className={`px-3 py-1.5 font-medium rounded-lg flex items-center gap-1.5 border transition-colors whitespace-nowrap ${
               allGatewaysPingVerified
-                ? 'bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer'
-                : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed opacity-75'
+                ? 'bg-[#1a1d24] hover:bg-[#232732] border-emerald-500/35 text-emerald-400 cursor-pointer'
+                : 'bg-[#1a1d24] text-slate-500 border-[#242731] cursor-not-allowed opacity-70'
             }`}
             title={
               allGatewaysPingVerified
                 ? 'All gateway ping tests passed! Click to sync gateways to Captive Portal and all routers'
-                : 'Run "1. Test All Gateway Pings" first so all gateways pass before syncing everywhere'
+                : 'Run "Test All Pings" first so all gateways pass before syncing everywhere'
             }
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncingFleet ? 'animate-spin' : ''}`} />
             <span>
               {isSyncingFleet
-                ? 'Syncing Everywhere...'
+                ? 'Syncing...'
                 : allGatewaysPingVerified
-                ? '2. Sync Gateways Everywhere (Verified)'
-                : '2. Sync Everywhere (Pass All Pings First)'}
+                  ? 'Sync Gateways'
+                  : 'Sync (Test Pings First)'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowAddGatewayModal(true)}
+            className="px-3.5 py-1.5 bg-[#f05e17] hover:bg-[#d94c0b] text-white font-semibold rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Add Gateway</span>
           </button>
         </div>
       </div>
@@ -989,54 +990,50 @@ export const GatewaysView: React.FC<GatewaysViewProps> = ({
               onClick={() => handleSelectGateway(gw)}
               className={`p-4 rounded-xl border cursor-pointer transition-colors text-left flex flex-col justify-between ${
                 isSelected
-                  ? 'bg-[#1b233a] border-[#f05e17] shadow-md'
-                  : 'bg-[#0f1422] border-[#232d42] hover:border-slate-500'
+                  ? 'bg-[#1a1d24] border-[#f05e17]'
+                  : 'bg-[#13151a] border-[#242731] hover:border-slate-500/60'
               }`}
             >
               <div>
                 <div className="flex items-center justify-between mb-3 gap-2">
-                  <div className="w-28 h-10 rounded-lg overflow-hidden flex items-center justify-center shrink-0 bg-[#141b2d] border border-[#232d42] px-1.5">
+                  <div className="w-28 h-9 rounded-lg overflow-hidden flex items-center justify-center shrink-0 bg-[#1a1d24] border border-[#242731] px-1.5">
                     {gw.logoUrl ? (
-                      <img src={gw.logoUrl} alt={gw.name} className="max-h-8 max-w-full object-contain" />
+                      <img src={gw.logoUrl} alt={gw.name} className="max-h-7 max-w-full object-contain" />
                     ) : (
                       <ProviderLogo provider={gw.provider} className="w-full h-full" />
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                    <span
-                      className={`text-[9px] font-mono font-bold px-2 py-0.5 rounded ${
-                        pingPassed
-                          ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
-                          : 'bg-slate-800 text-slate-400 border border-slate-700'
-                      }`}
-                    >
-                      {pingPassed ? 'PING PASSED' : 'PING REQUIRED'}
+                  <div className="flex items-center gap-2 text-[11px] font-medium">
+                    <span className={pingPassed ? 'text-slate-300' : 'text-slate-500'}>
+                      {pingPassed ? 'Verified' : 'Unverified'}
                     </span>
-                    <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${
-                      gw.isLive
-                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                        : 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                    }`}>
-                      {gw.isLive ? 'LIVE' : 'SANDBOX'}
+                    <span className="text-slate-600">·</span>
+                    <span className={gw.isLive ? 'text-emerald-500' : 'text-amber-400'}>
+                      {gw.isLive ? 'Live' : 'Sandbox'}
                     </span>
                   </div>
                 </div>
 
-                <h3 className="text-sm font-extrabold text-white">{gw.name}</h3>
-                <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{gw.subtitle}</p>
+                <h3 className="text-sm font-semibold text-white">{gw.name}</h3>
+                <p className="text-xs text-slate-400 mt-0.5 leading-snug">{gw.subtitle}</p>
               </div>
 
-              <div className="mt-4 pt-3 border-t border-[#1f283d] flex items-center justify-between text-[10px] font-mono text-slate-400">
-                <span>Success: <strong className="text-emerald-400">{gw.successRate24h}%</strong></span>
-                <span>Latency: <strong className="text-slate-200">{gw.avgLatencyMs}ms</strong></span>
+              <div className="mt-4 pt-3 border-t border-[#242731] flex items-center justify-between text-xs text-slate-400 font-mono tabular-nums">
+                <span>Success <strong className="text-emerald-500 font-medium">{gw.successRate24h}%</strong></span>
+                <span>Latency <strong className="text-slate-200 font-medium">{gw.avgLatencyMs}ms</strong></span>
               </div>
             </div>
           );
         })}
       </div>
 
-      {/* Guided 5-Step Gateway Setup Wizard */}
-      {selectedGateway ? (
+      {/* Guided Gateway Setup Wizard / Dedicated Khetsi Pay (PostBank) Workspace */}
+      {selectedGateway?.provider === 'khetsi' ? (
+        <KhetsiGatewayPanel
+          gateway={selectedGateway}
+          onUpdateCredentials={onUpdateCredentials}
+        />
+      ) : selectedGateway ? (
       <div className="bg-[#0f1422] rounded-xl border border-[#232d42] p-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-[#232d42] gap-3">
           <div className="flex items-center gap-3">

@@ -20,7 +20,7 @@ import {
   resolveWalledGardenImageUrl,
   buildInlineFallbackSlideDataUri
 } from '../views/ScopeCaptivePortalBuilder';
-import { MPesaLogo, EcoCashLogo, OttVoucherLogo } from '../common/BrandLogos';
+import { MPesaLogo, EcoCashLogo, OttVoucherLogo, KhetsiLogo } from '../common/BrandLogos';
 import { validateEmailAddress } from '../../hooks/useConnectFreeValidation';
 import { copyToClipboard } from '../../utils/clipboard';
 
@@ -185,14 +185,32 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
   const [selectedPlanId, setSelectedPlanId] = useState<string>(
     () => enabledPlans[0]?.id || currentConfig.plans[0]?.id || 'hs_1d'
   );
-  const [selectedGateway, setSelectedGateway] = useState<'paylesotho' | 'ottvoucher'>('paylesotho');
+  const [selectedGateway, setSelectedGateway] = useState<'paylesotho' | 'ottvoucher' | 'khetsi'>('paylesotho');
   const [payLesothoChannel, setPayLesothoChannel] = useState<'mpesa' | 'ecocash'>('mpesa');
+  const [khetsiSplashEnabled, setKhetsiSplashEnabled] = useState<boolean>(() => {
+    const kGw = storage.getState().gateways.find((g) => g.provider === 'khetsi');
+    return Boolean(kGw && (kGw.isLive || kGw.showOnLiveSplash));
+  });
   const [ottPin, setOttPin] = useState('');
   const [freeVoucherDigits, setFreeVoucherDigits] = useState('');
   const [paymentError, setPaymentError] = useState<string | null>(null);
   const [phoneFormatError, setPhoneFormatError] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  useEffect(() => {
+    fetch('/api/gateways')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data?.success && Array.isArray(data.gateways)) {
+          const kGw = data.gateways.find((g: any) => g.provider === 'khetsi');
+          if (kGw) {
+            setKhetsiSplashEnabled(Boolean(!kGw.killSwitchActive && (kGw.isLive || kGw.showOnLiveSplash)));
+          }
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Post-Payment Issued OTT Voucher Copy -> Redeem State (M-Pesa / EcoCash USSD Push)
   const [issuedOttVoucherPin, setIssuedOttVoucherPin] = useState<string | null>(null);
@@ -594,8 +612,8 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
   };
 
   const syncGuestSessionToAdmin = async (payload: {
-    mode: 'free' | 'voucher' | 'mpesa' | 'ecocash' | 'ottvoucher' | 'paylesotho';
-    paymentChannel?: 'mpesa' | 'ecocash' | 'ottvoucher' | 'free_wifi';
+    mode: 'free' | 'voucher' | 'mpesa' | 'ecocash' | 'ottvoucher' | 'paylesotho' | 'khetsi';
+    paymentChannel?: 'mpesa' | 'ecocash' | 'ottvoucher' | 'khetsi' | 'free_wifi';
     planName: string;
     durationSeconds: number;
     voucherCode?: string;
@@ -607,12 +625,14 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
     const fullGuestPhone = guestPhone.trim() ? `${guestCountryCode} ${guestPhone.trim()}` : '';
     const sessionId = `sess_${payload.mode}_${Date.now()}`;
     const isPaid = payload.mode !== 'free' || (Number(payload.amount) || 0) > 0;
-    const resolvedPaymentMethod: 'mpesa' | 'ecocash' | 'ottvoucher' | 'free_wifi' =
+    const resolvedPaymentMethod: 'mpesa' | 'ecocash' | 'ottvoucher' | 'khetsi' | 'free_wifi' =
       payload.paymentChannel ||
       (payload.mode === 'mpesa'
         ? 'mpesa'
         : payload.mode === 'ecocash'
         ? 'ecocash'
+        : payload.mode === 'khetsi'
+        ? 'khetsi'
         : payload.mode === 'ottvoucher'
         ? 'ottvoucher'
         : payload.mode === 'paylesotho'
@@ -623,6 +643,8 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
         ? 'M-Pesa'
         : resolvedPaymentMethod === 'ecocash'
         ? 'EcoCash'
+        : resolvedPaymentMethod === 'khetsi'
+        ? 'Khetsi Pay (PostBank)'
         : resolvedPaymentMethod === 'ottvoucher'
         ? '16-Digit OTT Voucher'
         : 'Free Mode Wi-Fi';
@@ -1043,6 +1065,96 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
         isConnectingRef.current = false;
         setStatusBanner(null);
         setPaymentError('Network error connecting to OTT Voucher verification service.');
+      }
+      return;
+    }
+
+    // Khetsi Pay (PostBank Unified API Gateway — App, *120*222# USSD & Internet Banking)
+    if (selectedGateway === 'khetsi') {
+      if (!/^[56]\d{7}$/.test(cleanPhoneDigits)) {
+        setPaymentError('Please enter a valid 8-digit Lesotho mobile number (5xxxxxxx or 6xxxxxxx) linked to your Khetsi wallet.');
+        return;
+      }
+      isConnectingRef.current = true;
+      setIsConnecting(true);
+      const purchaseAmount = Math.max(1, Number(selectedPlan?.price || 10));
+      const purchasePlanName = selectedPlan?.name || `Daily Unlimited (M${purchaseAmount})`;
+      const purchaseDurationSeconds = Number(selectedPlan?.durationSeconds || 86400);
+      setStatusBanner('Creating Khetsi Pay (PostBank) checkout reference...');
+      try {
+        const initRes = await fetch('/api/gateways/khetsi/initiate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            phoneNumber: cleanPhoneDigits,
+            firstName: guestFirstName.trim() || 'Hotspot',
+            lastName: guestSurname.trim() || 'Guest',
+            guestName: `${guestFirstName.trim()} ${guestSurname.trim()}`.trim() || 'Hotspot Guest',
+            email: guestEmail.trim(),
+            amount: purchaseAmount,
+            planId: selectedPlan?.id,
+            planName: purchasePlanName,
+            durationSeconds: purchaseDurationSeconds,
+            scope: activeScope,
+            siteName: currentConfig.brandTitle || 'T-Connect Hotspot',
+            mac: clientMac,
+            ip: clientIp
+          })
+        });
+        const initData = await initRes.json();
+        if (!initRes.ok || !initData.success || !initData.checkoutRef) {
+          setIsConnecting(false);
+          isConnectingRef.current = false;
+          setStatusBanner(null);
+          setPaymentError(initData.message || 'Unable to start Khetsi Pay checkout.');
+          return;
+        }
+        const checkoutRef = String(initData.checkoutRef);
+        setStatusBanner(
+          `Khetsi Reference: ${checkoutRef} · Pay M${purchaseAmount} via Khetsi App, *120*222#, or PostBank Internet Banking (Biller: ${initData.billerCode || 'TCONNECT'}). Connecting automatically once confirmed...`
+        );
+        let attempts = 0;
+        const kPoll = setInterval(async () => {
+          attempts++;
+          try {
+            const stRes = await fetch(`/api/gateways/khetsi/status/${encodeURIComponent(checkoutRef)}`);
+            const stData = await stRes.json();
+            if (stData.success && stData.status === 'completed') {
+              clearInterval(kPoll);
+              setPaymentError(null);
+              await syncGuestSessionToAdmin({
+                mode: 'khetsi',
+                paymentChannel: 'khetsi',
+                planName: purchasePlanName,
+                durationSeconds: purchaseDurationSeconds,
+                voucherCode: stData.voucherPin || checkoutRef,
+                amount: purchaseAmount,
+                transactionRef: checkoutRef,
+                speedLimit: `${selectedPlan?.downloadSpeedMbps || 20}M/${selectedPlan?.uploadSpeedMbps || 10}M`
+              });
+              authorizeOnMikroTikRouter('test', '123');
+              setIsConnecting(false);
+              isConnectingRef.current = false;
+              setStatusBanner(null);
+              startOrEnterConnectedSession();
+            } else if (stData.status === 'failed') {
+              clearInterval(kPoll);
+              setIsConnecting(false);
+              isConnectingRef.current = false;
+              setStatusBanner(null);
+              setPaymentError(stData.failureReason || 'Khetsi Pay transaction was cancelled or failed.');
+            } else if (attempts > 180) {
+              clearInterval(kPoll);
+              setIsConnecting(false);
+              isConnectingRef.current = false;
+            }
+          } catch {}
+        }, 2200);
+      } catch {
+        setIsConnecting(false);
+        isConnectingRef.current = false;
+        setStatusBanner(null);
+        setPaymentError('Network error initiating Khetsi Pay (PostBank) checkout.');
       }
       return;
     }
@@ -1816,6 +1928,36 @@ export const StandalonePortalView: React.FC<StandalonePortalViewProps> = ({
                             )}
                           </span>
                         </button>
+
+                        {/* Khetsi Pay (PostBank) Option — Shown when Live or enabled for Splash Preview */}
+                        {khetsiSplashEnabled && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedGateway('khetsi');
+                              setPaymentError(null);
+                            }}
+                            className={`w-full px-2.5 py-1.5 rounded-xl border flex items-center justify-between transition-all cursor-pointer ${
+                              selectedGateway === 'khetsi'
+                                ? 'border-2 border-[#0f766e] bg-[#f0fdfa]'
+                                : 'border-slate-200 bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <KhetsiLogo className="h-5 w-16" />
+                              <span className="text-xs font-bold text-slate-900">Khetsi Pay (PostBank)</span>
+                            </div>
+                            <span
+                              className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
+                                selectedGateway === 'khetsi' ? 'border-[#0f766e]' : 'border-slate-300'
+                              }`}
+                            >
+                              {selectedGateway === 'khetsi' && (
+                                <span className="w-2 h-2 rounded-full bg-[#0f766e]" />
+                              )}
+                            </span>
+                          </button>
+                        )}
                       </div>
                     </div>
 

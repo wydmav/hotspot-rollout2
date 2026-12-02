@@ -246,6 +246,34 @@ export const UNCONFIGURED_GATEWAYS: GatewayConfig[] = [
     successRate24h: 100,
     avgLatencyMs: 320,
     testPassedOnce: true
+  },
+  {
+    provider: 'khetsi',
+    name: 'Khetsi Pay (PostBank)',
+    subtitle: 'Lesotho PostBank Unified API Gateway · Khetsi App, USSD (*120*222#) & Internet Banking',
+    currency: 'M',
+    isLive: false,
+    isSandbox: true,
+    status: 'testing',
+    apiKey: '',
+    apiSecret: '',
+    apiPassword: '',
+    username: 'T-Connect',
+    merchantName: 'T-Connect',
+    billerCode: 'TCONNECT',
+    merchantId: 'LPB-TCONNECT',
+    clientId: '',
+    clientSecret: '',
+    endpointUrl: '',
+    outboundPushUrl: '',
+    bearerToken: '',
+    webhookSecret: '',
+    webhookUrl: 'http://169.58.98.92:3000/api/v1/khetsi/webhook',
+    showOnLiveSplash: false,
+    requireHmacSignature: false,
+    successRate24h: 100,
+    avgLatencyMs: 95,
+    testPassedOnce: false
   }
 ];
 
@@ -488,15 +516,23 @@ class StorageService {
           if (!sg) return lg;
           if (
             sg.isLive !== lg.isLive ||
+            sg.isSandbox !== lg.isSandbox ||
             sg.status !== lg.status ||
-            sg.merchantId !== lg.merchantId
+            sg.merchantId !== lg.merchantId ||
+            sg.showOnLiveSplash !== lg.showOnLiveSplash ||
+            sg.billerCode !== lg.billerCode ||
+            sg.clientId !== lg.clientId
           ) {
             gwChanged = true;
             return {
               ...lg,
               isLive: sg.isLive ?? lg.isLive,
+              isSandbox: sg.isSandbox ?? lg.isSandbox,
               status: sg.status ?? lg.status,
               merchantId: sg.merchantId || lg.merchantId,
+              billerCode: sg.billerCode || lg.billerCode,
+              clientId: sg.clientId || lg.clientId,
+              showOnLiveSplash: sg.showOnLiveSplash ?? lg.showOnLiveSplash,
               mpesaMerchantId: sg.mpesaMerchantId || lg.mpesaMerchantId,
               ecocashMerchantId: sg.ecocashMerchantId || lg.ecocashMerchantId
             };
@@ -827,6 +863,10 @@ class StorageService {
               const defaultPayLesotho = UNCONFIGURED_GATEWAYS.find((g) => g.provider === 'paylesotho');
               if (defaultPayLesotho) parsed.gateways.unshift(defaultPayLesotho);
             }
+            if (!parsed.gateways.some((g: GatewayConfig) => g.provider === 'khetsi')) {
+              const defaultKhetsi = UNCONFIGURED_GATEWAYS.find((g) => g.provider === 'khetsi');
+              if (defaultKhetsi) parsed.gateways.push(defaultKhetsi);
+            }
             if (parsed.gateways.length === 0) {
               parsed.gateways = UNCONFIGURED_GATEWAYS;
             }
@@ -1138,12 +1178,14 @@ class StorageService {
             const fName = ev.firstName || parts[0] || 'Guest';
             const lName = ev.lastName || parts.slice(1).join(' ') || '';
             const rawMethod = String(ev.paymentMethod || ev.mode || '').toLowerCase();
-            const isPaidEv = ev.accessType === 'paid' || (!isFreeMode && (Number(ev.amount) > 0 || rawMethod === 'mpesa' || rawMethod === 'ecocash' || rawMethod === 'ottvoucher' || rawMethod === 'paylesotho'));
-            const resolvedPaymentMethod: 'mpesa' | 'ecocash' | 'ottvoucher' | 'free_wifi' =
+            const isPaidEv = ev.accessType === 'paid' || (!isFreeMode && (Number(ev.amount) > 0 || rawMethod === 'mpesa' || rawMethod === 'ecocash' || rawMethod === 'ottvoucher' || rawMethod === 'paylesotho' || rawMethod === 'khetsi'));
+            const resolvedPaymentMethod: 'mpesa' | 'ecocash' | 'ottvoucher' | 'khetsi' | 'free_wifi' =
               rawMethod === 'mpesa'
                 ? 'mpesa'
                 : rawMethod === 'ecocash'
                 ? 'ecocash'
+                : rawMethod === 'khetsi'
+                ? 'khetsi'
                 : isPaidEv
                 ? 'ottvoucher'
                 : 'free_wifi';
@@ -1153,6 +1195,8 @@ class StorageService {
                 ? 'M-Pesa'
                 : resolvedPaymentMethod === 'ecocash'
                 ? 'EcoCash'
+                : resolvedPaymentMethod === 'khetsi'
+                ? 'Khetsi Pay (PostBank)'
                 : resolvedPaymentMethod === 'ottvoucher'
                 ? '16-Digit OTT Voucher'
                 : 'Free Mode Wi-Fi');
@@ -1184,13 +1228,15 @@ class StorageService {
                   ? 'mpesa'
                   : resolvedPaymentMethod === 'ecocash'
                   ? 'ecocash'
+                  : resolvedPaymentMethod === 'khetsi'
+                  ? 'khetsi'
                   : resolvedPaymentMethod === 'ottvoucher'
                   ? 'ottvoucher'
                   : 'free',
               accessType: isPaidEv ? 'paid' : 'free',
               paymentMethod: resolvedPaymentMethod,
               paymentMethodLabel: resolvedPaymentLabel,
-              planName: ev.planName || (isPaidEv ? 'OTT Voucher Pass' : 'Free Mode Wi-Fi'),
+              planName: ev.planName || (isPaidEv ? 'Wi-Fi Pass' : 'Free Mode Wi-Fi'),
               amount: Number(ev.amount) || 0,
               currency: 'M',
               voucherCode: ev.voucherCode || undefined,

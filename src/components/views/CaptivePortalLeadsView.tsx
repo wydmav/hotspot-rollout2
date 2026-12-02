@@ -130,15 +130,18 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
       rawAmount > 0 ||
       rawMethod === 'mpesa' ||
       rawMethod === 'ecocash' ||
+      rawMethod === 'khetsi' ||
       rawMethod === 'ottvoucher' ||
       rawMethod === 'paylesotho';
 
-    const paymentMethod: 'mpesa' | 'ecocash' | 'ottvoucher' | 'free_wifi' = !isPaid
+    const paymentMethod: 'mpesa' | 'ecocash' | 'ottvoucher' | 'khetsi' | 'free_wifi' = !isPaid
       ? 'free_wifi'
       : rawMethod === 'mpesa'
       ? 'mpesa'
       : rawMethod === 'ecocash'
       ? 'ecocash'
+      : rawMethod === 'khetsi'
+      ? 'khetsi'
       : rawMethod === 'paylesotho'
       ? (lead.phone || lead.fullPhone || '').replace(/\D/g, '').replace(/^266/, '').startsWith('6')
         ? 'ecocash'
@@ -150,6 +153,8 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
         ? 'M-Pesa'
         : paymentMethod === 'ecocash'
         ? 'EcoCash'
+        : paymentMethod === 'khetsi'
+        ? 'Khetsi Pay (PostBank)'
         : paymentMethod === 'ottvoucher'
         ? '16-Digit OTT Voucher'
         : 'Free Mode Wi-Fi';

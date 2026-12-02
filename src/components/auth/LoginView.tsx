@@ -348,32 +348,26 @@ export const LoginView: React.FC<LoginViewProps> = ({
       data-admin-theme={adminTheme}
       className="min-h-screen bg-[#080b14] text-slate-100 flex flex-col justify-between font-sans selection:bg-[#f05e17] selection:text-white relative overflow-hidden"
     >
-      {/* Subtle Ambient Background */}
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_75%_60%_at_50%_-15%,rgba(240,94,23,0.14),transparent)] pointer-events-none" />
-
-      {/* Top Brand Header with Official T-Connect SVG Logo */}
-      <header className="relative z-10 px-6 py-4 flex items-center justify-between border-b border-[#1b233a]/80 backdrop-blur-md">
+      {/* Top Brand Header */}
+      <header className="relative z-10 px-6 py-4 flex items-center justify-between border-b border-[#242731]">
         <div className="flex items-center gap-3">
-          <TConnectLogo withBackground className="w-9 h-9" />
+          <TConnectLogo withBackground className="w-8 h-8" />
           <div>
-            <div className="text-sm font-black tracking-tight text-white flex items-center gap-2">
-              <span>T-CONNECT</span>
-              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#f05e17]/10 text-[#f05e17] border border-[#f05e17]/30">
-                CONTROL TOWER
-              </span>
+            <div className="text-sm font-semibold tracking-tight text-white">
+              T-Connect
             </div>
-            <div className="text-[11px] text-slate-400 font-mono">
-              Lesotho Hotspot &amp; MikroTik Infrastructure Platform
+            <div className="text-[11px] text-slate-400">
+              Control Tower
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-3 text-xs font-mono text-slate-400">
+        <div className="flex items-center gap-2 text-xs text-slate-400">
           {onToggleTheme && (
             <button
               type="button"
               onClick={onToggleTheme}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141b2e] hover:bg-[#1d2742] border border-[#232d42] text-slate-300 hover:text-white text-xs font-mono font-bold transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-300 hover:text-white text-xs font-medium transition-colors cursor-pointer"
               title="Toggle Light / Dark Theme"
             >
               {adminTheme === 'dark' ? (
@@ -383,7 +377,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </>
               ) : (
                 <>
-                  <Moon className="w-3.5 h-3.5 text-indigo-400" />
+                  <Moon className="w-3.5 h-3.5 text-slate-500" />
                   <span>Dark</span>
                 </>
               )}
@@ -395,12 +389,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
       {/* Main Centered Auth Card */}
       <main className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-6 my-auto">
         <div className={`w-full ${mode === 'invite_setup' ? 'max-w-lg' : 'max-w-md'} space-y-5`}>
-          <div className="bg-[#0e1322] border border-[#232d42] rounded-2xl p-6 sm:p-7 shadow-2xl space-y-5">
+          <div className="bg-[#13151a] border border-[#242731] rounded-2xl p-6 sm:p-7 shadow-xl space-y-5">
             {/* Official T-Connect Logo Centered Above Card Title */}
             <div className="flex flex-col items-center text-center space-y-2.5">
-              <TConnectLogo withBackground className="w-12 h-12" />
+              <TConnectLogo withBackground className="w-11 h-11" />
               {mode === 'loading' && (
-                <div className="py-6 flex flex-col items-center gap-3 text-xs font-mono text-slate-400">
+                <div className="py-6 flex flex-col items-center gap-3 text-xs text-slate-400">
                   <span className="w-5 h-5 border-2 border-[#f05e17]/30 border-t-[#f05e17] rounded-full animate-spin" />
                   <span>Checking session status...</span>
                 </div>
@@ -409,7 +403,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               {mode === 'super_admin_setup' && (
                 <>
                   <div>
-                    <h1 className="text-xl font-extrabold text-white tracking-tight">
+                    <h1 className="text-xl font-semibold text-white tracking-tight">
                       Set Super Admin Password
                     </h1>
                     <p className="text-xs text-slate-400 mt-1 leading-relaxed">
@@ -421,8 +415,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
 
               {mode === 'signin' && (
                 <div>
-                  <h1 className="text-xl font-extrabold text-white tracking-tight">
-                    Sign In to T-Connect
+                  <h1 className="text-xl font-semibold text-white tracking-tight">
+                    Sign in to T-Connect
                   </h1>
                   <p className="text-xs text-slate-400 mt-1">
                     Use your <span className="font-mono text-slate-300">@{towerDomain}</span> handle and password.

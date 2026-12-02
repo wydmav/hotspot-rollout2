@@ -173,21 +173,21 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-extrabold text-white tracking-tight">Transaction Ledger &amp; Developer Debugger</h1>
-          <p className="text-xs text-slate-400 font-mono mt-0.5">
-            Idempotent reconciliation, 16-digit OTT Voucher PIN inspection, and full raw JSON request/response logs
+          <h1 className="text-xl font-semibold text-white tracking-tight">Transaction Ledger</h1>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Verified payment reconciliation, 16-digit OTT Voucher PINs, and raw gateway payload inspection
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           {transactions.length > 0 && (
             confirmClearAll ? (
-              <div className="flex items-center gap-1.5 bg-rose-950/80 border border-rose-500/50 rounded-lg px-2.5 py-1.5 text-xs font-mono">
-                <span className="text-rose-200 font-bold">Clear all {transactions.length}?</span>
+              <div className="flex items-center gap-1.5 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5 text-xs">
+                <span className="text-rose-300 font-medium">Clear all {transactions.length}?</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -195,14 +195,14 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                     setSelectedTx(null);
                     setConfirmClearAll(false);
                   }}
-                  className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded cursor-pointer"
+                  className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white font-medium rounded cursor-pointer"
                 >
-                  Yes, Clear
+                  Confirm
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(false)}
-                  className="px-2 py-0.5 bg-slate-800 text-slate-300 rounded cursor-pointer"
+                  className="px-2 py-0.5 bg-[#1a1d24] text-slate-300 rounded cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -211,7 +211,7 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmClearAll(true)}
-                className="flex items-center gap-1.5 px-3 py-2 bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-xs font-mono text-rose-300 rounded-lg transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-rose-500/10 border border-[#242731] hover:border-rose-500/30 text-xs font-medium text-slate-300 hover:text-rose-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>Clear Ledger</span>
@@ -219,8 +219,9 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             )
           )}
           <button
+            type="button"
             onClick={() => ExportService.exportTransactionsToCsv(transactions)}
-            className="flex items-center gap-1.5 px-3 py-2 bg-[#161d31] hover:bg-[#202942] border border-[#232d42] text-xs font-mono text-slate-300 rounded-lg transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-xs font-medium text-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5 text-slate-400" />
             <span>Export CSV</span>
@@ -229,33 +230,34 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
       </div>
 
       {/* Filter Strip */}
-      <div className="bg-[#0f1422] p-4 rounded-xl border border-[#232d42] flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
-        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-[280px]">
+      <div className="bg-[#13151a] p-3.5 rounded-xl border border-[#242731] flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[280px]">
           <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search reference, 16-digit OTT PIN, phone, site..."
-              className="w-full pl-8 pr-3 py-1.5 bg-[#161d31] border border-[#232d42] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-[#f05e17]"
+              className="w-full pl-9 pr-3 py-1.5 bg-[#1a1d24] border border-[#242731] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-[#f05e17]"
             />
           </div>
 
           <select
             value={providerFilter}
             onChange={(e) => setProviderFilter(e.target.value)}
-            className="px-3 py-1.5 bg-[#161d31] border border-[#232d42] rounded-lg text-white focus:outline-none focus:border-[#f05e17]"
+            className="px-3 py-1.5 bg-[#1a1d24] border border-[#242731] rounded-lg text-white focus:outline-none focus:border-[#f05e17] cursor-pointer"
           >
             <option value="all">All Gateways</option>
-            <option value="paylesotho">PayLesotho (M-Pesa 62915 / EcoCash 63165430 / Card)</option>
+            <option value="paylesotho">PayLesotho (M-Pesa / EcoCash / Card)</option>
+            <option value="khetsi">Khetsi Pay (PostBank)</option>
             <option value="ottvoucher">OTT Voucher (16-Digit PIN)</option>
           </select>
 
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-1.5 bg-[#161d31] border border-[#232d42] rounded-lg text-white focus:outline-none focus:border-[#f05e17]"
+            className="px-3 py-1.5 bg-[#1a1d24] border border-[#242731] rounded-lg text-white focus:outline-none focus:border-[#f05e17] cursor-pointer"
           >
             <option value="all">All Statuses</option>
             <option value="completed">Completed</option>
@@ -264,26 +266,28 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           </select>
         </div>
 
-        <span className="text-slate-400 font-bold">{filteredTransactions.length} entries shown</span>
+        <span className="text-slate-400 font-medium tabular-nums">
+          {filteredTransactions.length} {filteredTransactions.length === 1 ? 'entry' : 'entries'}
+        </span>
       </div>
 
-      {/* Main Split View: Transaction Table & Raw Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* Main Split View: Transaction Table & Inspector */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Table Column */}
-        <div className="lg:col-span-2 bg-[#0f1422] rounded-xl border border-[#232d42] p-4 flex flex-col">
-          <div className="overflow-x-auto max-h-[560px]">
-            <table className="w-full text-left text-xs font-mono">
-              <thead>
-                <tr className="text-slate-500 uppercase tracking-wider text-[10px] border-b border-[#232d42] pb-2">
-                  <th className="py-2.5">PROVIDER</th>
-                  <th className="py-2.5">TRANSACTION REF</th>
-                  <th className="py-2.5">AMOUNT</th>
-                  <th className="py-2.5">16-DIGIT OTT VOUCHER PIN</th>
-                  <th className="py-2.5">TIMESTAMP</th>
-                  <th className="py-2.5 text-right">STATUS</th>
+        <div className="lg:col-span-2 bg-[#13151a] rounded-xl border border-[#242731] overflow-hidden flex flex-col">
+          <div className="overflow-x-auto max-h-[580px]">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead className="sticky top-0 bg-[#1a1d24] z-10">
+                <tr className="text-slate-400 text-[11px] font-medium border-b border-[#242731]">
+                  <th className="py-2.5 px-3.5">Provider</th>
+                  <th className="py-2.5 px-3.5">Reference</th>
+                  <th className="py-2.5 px-3.5">Amount</th>
+                  <th className="py-2.5 px-3.5">Voucher PIN</th>
+                  <th className="py-2.5 px-3.5">Time</th>
+                  <th className="py-2.5 px-3.5 text-right">Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1b233a] text-slate-300">
+              <tbody className="divide-y divide-[#242731] text-slate-300">
                 {filteredTransactions.length > 0 ? (
                   filteredTransactions.map((tx) => {
                     const isSelected = selectedTx?.id === tx.id;
@@ -295,32 +299,32 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                         key={tx.id}
                         onClick={() => setSelectedTx(tx)}
                         className={`cursor-pointer transition-colors ${
-                          isSelected ? 'bg-[#1b233a]' : 'hover:bg-[#161d31]'
+                          isSelected ? 'bg-[#1a1d24]' : 'hover:bg-[#1a1d24]/60'
                         }`}
                       >
-                        <td className="py-3">
+                        <td className="py-3 px-3.5">
                           <div className="flex items-center gap-2">
-                            <div className="w-12 h-6 rounded bg-[#161d31] p-0.5 border border-[#232d42] shrink-0 flex items-center justify-center overflow-hidden">
+                            <div className="w-11 h-6 rounded bg-[#1a1d24] p-0.5 border border-[#242731] shrink-0 flex items-center justify-center overflow-hidden">
                               <ProviderLogo provider={tx.provider} className="w-full h-full" />
                             </div>
                             <div>
-                              <span className="font-bold text-white uppercase text-[11px] block">{tx.provider}</span>
+                              <span className="font-medium text-white capitalize text-xs block">{tx.provider}</span>
                               {tx.channel && (
-                                <span className="text-[9px] text-emerald-400 uppercase">{tx.channel}</span>
+                                <span className="text-[11px] text-slate-400 capitalize">{tx.channel}</span>
                               )}
                             </div>
                           </div>
                         </td>
-                        <td className="py-3 font-semibold text-white tracking-wider">
+                        <td className="py-3 px-3.5 font-mono font-medium text-white">
                           {tx.transactionRef}
                         </td>
-                        <td className="py-3 text-emerald-400 font-bold">
+                        <td className="py-3 px-3.5 font-mono text-emerald-500 font-semibold tabular-nums">
                           {currency}{tx.amount.toFixed(2)}
                         </td>
-                        <td className="py-3">
+                        <td className="py-3 px-3.5 font-mono">
                           {formattedPin ? (
                             <div className="flex items-center gap-1.5">
-                              <span className="text-amber-300 font-bold tracking-wider bg-amber-500/10 border border-amber-500/30 px-2 py-0.5 rounded text-[11px]">
+                              <span className="text-slate-200 font-medium text-[11px]">
                                 {formattedPin}
                               </span>
                               <button
@@ -329,50 +333,50 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                                   e.stopPropagation();
                                   handleCopyPin(resolvedPin!, tx.id);
                                 }}
-                                className="p-1 rounded bg-[#161d31] hover:bg-[#232d42] text-slate-300 hover:text-white border border-[#232d42]"
+                                className="p-1 rounded bg-[#1a1d24] hover:bg-[#232732] text-slate-400 hover:text-white border border-[#242731] cursor-pointer"
                                 title="Copy 16-digit OTT Voucher PIN"
                               >
                                 {copiedPinId === tx.id ? (
-                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  <Check className="w-3 h-3 text-emerald-500" />
                                 ) : (
                                   <Copy className="w-3 h-3" />
                                 )}
                               </button>
                             </div>
                           ) : (
-                            <span className="text-slate-400 font-bold">{tx.voucherCodeIssued || '—'}</span>
+                            <span className="text-slate-400">{tx.voucherCodeIssued || '—'}</span>
                           )}
                         </td>
-                        <td className="py-3 text-slate-400 text-[11px]">
+                        <td className="py-3 px-3.5 font-mono text-slate-400 text-[11px] tabular-nums">
                           {tx.createdAt ? tx.createdAt.replace('T', ' ').slice(11, 19) : '—'}
                         </td>
-                        <td className="py-3 text-right">
-                          <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
-                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                        <td className="py-3 px-3.5 text-right">
+                          <div className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
+                            <span className={`text-xs font-medium capitalize ${
                               isSuccess
-                                ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                ? 'text-emerald-500'
                                 : tx.status === 'pending'
-                                  ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
-                                  : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                                  ? 'text-amber-400'
+                                  : 'text-rose-400'
                             }`}>
-                              {tx.status.toUpperCase()}
+                              {tx.status}
                             </span>
                             {confirmDeleteTxId === tx.id ? (
-                              <div className="flex items-center gap-1 bg-rose-950/80 border border-rose-500/50 rounded px-1.5 py-0.5">
+                              <div className="flex items-center gap-1 bg-rose-500/10 border border-rose-500/30 rounded px-1.5 py-0.5">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     storage.deleteTransaction(tx.id);
                                     setConfirmDeleteTxId(null);
                                   }}
-                                  className="text-[10px] font-bold text-rose-300 hover:text-white cursor-pointer"
+                                  className="text-[11px] font-medium text-rose-300 hover:text-white cursor-pointer"
                                 >
-                                  Confirm
+                                  Delete
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteTxId(null)}
-                                  className="text-[10px] text-slate-400 hover:text-white ml-1 cursor-pointer"
+                                  className="text-[11px] text-slate-400 hover:text-white ml-1 cursor-pointer"
                                 >
                                   ✕
                                 </button>
@@ -394,12 +398,12 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
                   })
                 ) : (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center text-slate-500">
+                    <td colSpan={6} className="py-10 text-center text-slate-400">
                       <div className="max-w-sm mx-auto space-y-2">
-                        <FileText className="w-6 h-6 mx-auto text-slate-600" />
-                        <p className="text-slate-400 font-medium">No Transactions Recorded</p>
-                        <p className="text-[11px] text-slate-500">
-                          When subscribers pay via PayLesotho (Vodacom M-Pesa, EcoCash, or XPayments Card) and redeem their 16-digit OTT Voucher PIN, full transaction records and raw payloads appear here.
+                        <FileText className="w-6 h-6 mx-auto text-slate-500" />
+                        <p className="text-slate-300 font-medium">No transactions recorded</p>
+                        <p className="text-xs text-slate-400">
+                          When subscribers pay via PayLesotho, Khetsi Pay, or redeem a 16-digit OTT Voucher PIN, full transaction records appear here.
                         </p>
                       </div>
                     </td>
@@ -410,8 +414,8 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
           </div>
         </div>
 
-        {/* Developer Debugger & Raw Payload Column */}
-        <div className="bg-[#0f1422] rounded-xl border border-[#232d42] p-5 space-y-4 flex flex-col justify-between">
+        {/* Transaction Inspector Column */}
+        <div className="bg-[#13151a] rounded-xl border border-[#242731] p-5 space-y-4 flex flex-col justify-between">
           {selectedTx ? (() => {
             const resolvedPin = resolveTransactionOttPin(selectedTx);
             const formattedPin = format16DigitPin(resolvedPin || undefined);
@@ -423,99 +427,100 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
             return (
               <div className="space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-[#232d42]">
+                <div className="flex items-center justify-between pb-3 border-b border-[#242731]">
                   <div className="flex items-center gap-2">
                     <Bug className="w-4 h-4 text-[#f05e17]" />
-                    <h3 className="text-xs font-bold text-white uppercase font-mono tracking-wider">
-                      DEVELOPER TRANSACTION INSPECTOR
+                    <h3 className="text-sm font-semibold text-white">
+                      Transaction Inspector
                     </h3>
                   </div>
                   <button
+                    type="button"
                     onClick={() => handleRecheck(selectedTx.id)}
                     disabled={isRechecking}
-                    className="flex items-center gap-1.5 px-2.5 py-1 bg-[#161d31] hover:bg-[#202942] border border-[#232d42] rounded text-[11px] font-mono text-slate-300 hover:text-white transition-colors"
+                    className="flex items-center gap-1.5 px-2.5 py-1 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] rounded-lg text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
                     title="Query payment gateway API for latest status"
                   >
                     <RotateCcw className={`w-3 h-3 ${isRechecking ? 'animate-spin text-[#f05e17]' : ''}`} />
-                    <span>{isRechecking ? 'Inquiring...' : 'Re-check Status'}</span>
+                    <span>{isRechecking ? 'Checking...' : 'Re-check'}</span>
                   </button>
                 </div>
 
                 {recheckMessage && (
-                  <div className="p-2.5 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-mono">
+                  <div className="p-2.5 rounded-lg bg-[#1a1d24] border border-[#242731] text-slate-200 text-xs">
                     {recheckMessage}
                   </div>
                 )}
 
                 {/* Highlighted 16-Digit OTT Voucher PIN Box */}
-                <div className="p-3 rounded-xl bg-[#141c2f] border border-emerald-500/30 space-y-1.5 font-mono">
+                <div className="p-3 rounded-xl bg-[#1a1d24] border border-[#242731] space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
-                      <Ticket className="w-3.5 h-3.5" />
+                    <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
+                      <Ticket className="w-3.5 h-3.5 text-[#f05e17]" />
                       16-Digit OTT Voucher PIN
                     </span>
                     {resolvedPin && (
                       <button
                         type="button"
                         onClick={() => handleCopyPin(resolvedPin, `inspector_${selectedTx.id}`)}
-                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold transition-colors"
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#13151a] hover:bg-[#232732] text-slate-200 border border-[#242731] text-[11px] font-medium transition-colors cursor-pointer"
                       >
                         {copiedPinId === `inspector_${selectedTx.id}` ? (
                           <>
-                            <Check className="w-3 h-3" />
-                            <span>Copied!</span>
+                            <Check className="w-3 h-3 text-emerald-500" />
+                            <span>Copied</span>
                           </>
                         ) : (
                           <>
                             <Copy className="w-3 h-3" />
-                            <span>Copy PIN</span>
+                            <span>Copy</span>
                           </>
                         )}
                       </button>
                     )}
                   </div>
-                  <div className="text-sm font-black tracking-widest text-white bg-[#090d16] px-3 py-2 rounded-lg border border-[#232d42] select-all">
+                  <div className="text-sm font-mono font-semibold tracking-wider text-white bg-[#0b0c0f] px-3 py-2 rounded-lg border border-[#242731] select-all">
                     {formattedPin || selectedTx.voucherCodeIssued || 'N/A'}
                   </div>
                   {resolvedPin && resolvedPin.length === 16 && (
-                    <div className="text-[10px] text-slate-400 flex items-center justify-between">
-                      <span>Raw 16 Digits: <strong className="text-slate-200 select-all">{resolvedPin}</strong></span>
-                      <span className="text-emerald-400 font-bold">{currency}{selectedTx.amount} Exact Match</span>
+                    <div className="text-[11px] text-slate-400 flex items-center justify-between font-mono">
+                      <span>Raw: <strong className="text-slate-200 select-all">{resolvedPin}</strong></span>
+                      <span className="text-emerald-500 font-medium">{currency}{selectedTx.amount}</span>
                     </div>
                   )}
                 </div>
 
                 {/* Transaction Summary Details */}
-                <div className="space-y-1.5 text-xs font-mono text-slate-300">
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Ref:</span>
-                    <span className="text-white font-bold select-all">{selectedTx.transactionRef}</span>
+                <div className="space-y-2 text-xs text-slate-300">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Reference</span>
+                    <span className="text-white font-mono font-medium select-all">{selectedTx.transactionRef}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Gateway / Channel:</span>
-                    <span className="text-emerald-300 font-bold uppercase">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Gateway</span>
+                    <span className="text-slate-200 font-medium capitalize">
                       {selectedTx.provider} {selectedTx.channel ? `(${selectedTx.channel})` : ''}
                     </span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Plan &amp; Value:</span>
-                    <span className="text-white">{selectedTx.planName} ({currency}{selectedTx.amount})</span>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Plan &amp; Amount</span>
+                    <span className="text-white font-mono tabular-nums">{selectedTx.planName} ({currency}{selectedTx.amount})</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Site / Venue:</span>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Site</span>
                     <span className="text-slate-200">{selectedTx.siteName} {selectedTx.district ? `(${selectedTx.district})` : ''}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Customer:</span>
-                    <span className="text-white">{cleanCustomerPhone}</span>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Customer</span>
+                    <span className="text-white font-mono">{cleanCustomerPhone}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Voucher Ref:</span>
-                    <span className="text-amber-300 font-bold">{selectedTx.voucherCodeIssued || formattedPin || '—'}</span>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Voucher Ref</span>
+                    <span className="text-slate-200 font-mono">{selectedTx.voucherCodeIssued || formattedPin || '—'}</span>
                   </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">HMAC Signature:</span>
-                    <span className="text-emerald-400 font-bold flex items-center gap-1">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">Signature</span>
+                    <span className="text-emerald-500 font-medium flex items-center gap-1">
                       <ShieldCheck className="w-3.5 h-3.5" /> Verified
                     </span>
                   </div>
@@ -523,34 +528,34 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
                 {/* Error Trace if Failed */}
                 {selectedTx.errorMessage && (
-                  <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs font-mono text-rose-300 space-y-1">
-                    <div className="font-bold flex items-center gap-1.5 text-rose-400">
-                      <XCircle className="w-3.5 h-3.5" /> Error Diagnosed:
+                  <div className="p-3 bg-rose-500/10 border border-rose-500/25 rounded-lg text-xs text-rose-300 space-y-1">
+                    <div className="font-semibold flex items-center gap-1.5 text-rose-400">
+                      <XCircle className="w-3.5 h-3.5" /> Error Details
                     </div>
                     <p className="text-[11px] leading-relaxed">{selectedTx.errorMessage}</p>
                   </div>
                 )}
 
                 {/* Raw JSON Payload Preview */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase font-bold text-slate-400 font-mono">RAW DEBUG PAYLOAD &amp; RESPONSE</span>
-                    <span className="text-[10px] font-mono text-emerald-400">HTTP {debugData.httpStatus || 200}</span>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-400">Raw Payload &amp; Response</span>
+                    <span className="font-mono text-[11px] text-emerald-500">HTTP {debugData.httpStatus || 200}</span>
                   </div>
-                  <div className="p-3 bg-[#080b12] rounded-lg border border-[#1b233a] font-mono text-[11px] text-slate-300 max-h-60 overflow-y-auto whitespace-pre leading-relaxed select-all">
+                  <div className="p-3 bg-[#080b12] rounded-lg border border-[#242731] font-mono text-[11px] text-slate-300 max-h-60 overflow-y-auto whitespace-pre leading-relaxed select-all">
                     {JSON.stringify(debugData, null, 2)}
                   </div>
                 </div>
               </div>
             );
           })() : (
-            <p className="text-slate-500 text-xs font-mono text-center py-8">
-              Select a transaction on the left to inspect its 16-digit OTT Voucher PIN, raw JSON payloads, and verification logs.
+            <p className="text-slate-400 text-xs text-center py-8">
+              Select a transaction on the left to inspect its voucher PIN, raw JSON payload, and verification details.
             </p>
           )}
 
-          <div className="pt-3 border-t border-[#232d42] text-[11px] text-slate-500 font-mono">
-            All PayLesotho &amp; OTT Lesotho transactions are signature-verified and recorded in immutable ledger storage.
+          <div className="pt-3 border-t border-[#242731] text-[11px] text-slate-400">
+            All PayLesotho, Khetsi Pay, and OTT transactions are signature-verified and stored in the ledger.
           </div>
         </div>
       </div>

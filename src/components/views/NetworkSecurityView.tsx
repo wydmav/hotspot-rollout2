@@ -1,16 +1,26 @@
-import React, { useState, useMemo } from 'react';
-import { Smartphone, Repeat, Sliders, Users, ShieldCheck, Database, Clock, UserCheck, Terminal } from 'lucide-react';
-import { 
-  HotspotPlan, 
-  RouterDevice, 
+import React, { useState, useMemo, useEffect } from 'react';
+import {
+  Smartphone,
+  Repeat,
+  Sliders,
+  Users,
+  ShieldCheck,
+  Database,
+  Clock,
+  UserCheck,
+  Terminal,
+} from 'lucide-react';
+import {
+  HotspotPlan,
+  RouterDevice,
   RouterAccessMode,
-  Voucher, 
+  Voucher,
   PaymentTransaction,
-  ContentFilterRule, 
-  TeamMember, 
-  AuditLogEntry, 
-  VerticalType, 
-  GatewayProvider 
+  ContentFilterRule,
+  TeamMember,
+  AuditLogEntry,
+  VerticalType,
+  GatewayProvider,
 } from '../../types';
 import { CaptivePortalView } from './CaptivePortalView';
 import { RouterTerminalSubTab } from './RouterTerminalSubTab';
@@ -19,16 +29,26 @@ import { BandwidthFilterView } from './BandwidthFilterView';
 import { TeamRbacView } from './TeamRbacView';
 import { SecurityAuthView } from './SecurityAuthView';
 import { CaptivePortalLeadsView } from './CaptivePortalLeadsView';
-import { SessionDurationTrackingDisplay, computeSessionStats } from '../common/SessionDurationTrackingDisplay';
+import {
+  SessionDurationTrackingDisplay,
+  computeSessionStats,
+} from '../common/SessionDurationTrackingDisplay';
 import { storage } from '../../services/storage';
 import {
   canAccessNetworkSubTab,
   getFirstAllowedNetworkSubTab,
-  isUserSuperAdmin,
-  isTrueSuperAdminAccount
+  isTrueSuperAdminAccount,
 } from '../../utils/permissions';
 
-type NetworkSubTab = 'portal' | 'terminal' | 'roaming' | 'bandwidth' | 'sessions' | 'leads' | 'team' | 'security';
+export type NetworkSubTab =
+  | 'portal'
+  | 'terminal'
+  | 'roaming'
+  | 'bandwidth'
+  | 'sessions'
+  | 'leads'
+  | 'team'
+  | 'security';
 
 interface NetworkSecurityViewProps {
   plans: HotspotPlan[];
@@ -42,10 +62,20 @@ interface NetworkSecurityViewProps {
   currency: string;
   biometricActive: boolean;
   onToggleBiometric: () => void;
-  onProcessPayment: (provider: GatewayProvider, planId: string, phone?: string, ottPin?: string) => any;
+  onProcessPayment: (
+    provider: GatewayProvider,
+    planId: string,
+    phone?: string,
+    ottPin?: string
+  ) => any;
   onRedeemVoucher: (code: string, mac: string, hostname?: string, siteName?: string) => any;
   onToggleFilter: (ruleId: string, enabled: boolean) => void;
-  onInviteMember: (name: string, email: string, role: TeamMember['role'], scopedSites: string[]) => void;
+  onInviteMember: (
+    name: string,
+    email: string,
+    role: TeamMember['role'],
+    scopedSites: string[]
+  ) => void;
   onUpdateRole: (memberId: string, role: TeamMember['role'], scopedSites?: string[]) => void;
   onDeleteMember: (memberId: string) => void;
   onOpenDatabaseModal: () => void;
@@ -65,30 +95,42 @@ interface NetworkSecurityViewProps {
   effectiveRole?: TeamMember['role'];
   requestedSubTab?: NetworkSubTab | null;
   onConsumeRequestedSubTab?: () => void;
+  onActiveSubTabChange?: (subTab: NetworkSubTab) => void;
 }
 
 export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = (props) => {
-  const isSuperAdmin = isUserSuperAdmin(props.currentUser, props.effectiveRole);
   const isBoss = isTrueSuperAdminAccount(props.currentUser);
-  const canSee = (subTab: NetworkSubTab) => canAccessNetworkSubTab(props.currentUser, subTab, props.effectiveRole);
+  const canSee = (subTab: NetworkSubTab) =>
+    canAccessNetworkSubTab(props.currentUser, subTab, props.effectiveRole);
 
   const [activeSubTab, setActiveSubTab] = useState<NetworkSubTab>(() => {
-    if (props.requestedSubTab && canAccessNetworkSubTab(props.currentUser, props.requestedSubTab, props.effectiveRole)) {
+    if (
+      props.requestedSubTab &&
+      canAccessNetworkSubTab(props.currentUser, props.requestedSubTab, props.effectiveRole)
+    ) {
       return props.requestedSubTab;
     }
     return getFirstAllowedNetworkSubTab(props.currentUser, props.effectiveRole) || 'portal';
   });
 
-  // Honor direct navigation requests (e.g., UserMenuDropdown -> Team Dashboard)
-  React.useEffect(() => {
-    if (props.requestedSubTab && canAccessNetworkSubTab(props.currentUser, props.requestedSubTab, props.effectiveRole)) {
+  // Honor direct navigation requests from Sidebar or Account Menu
+  useEffect(() => {
+    if (
+      props.requestedSubTab &&
+      canAccessNetworkSubTab(props.currentUser, props.requestedSubTab, props.effectiveRole)
+    ) {
       setActiveSubTab(props.requestedSubTab);
       props.onConsumeRequestedSubTab?.();
     }
   }, [props.requestedSubTab, props.currentUser, props.effectiveRole, props.onConsumeRequestedSubTab]);
 
+  // Keep parent breadcrumb & sidebar active highlight synced
+  useEffect(() => {
+    props.onActiveSubTabChange?.(activeSubTab);
+  }, [activeSubTab, props.onActiveSubTabChange]);
+
   // Ensure user never sits on an unauthorized sub-tab
-  React.useEffect(() => {
+  useEffect(() => {
     if (!canAccessNetworkSubTab(props.currentUser, activeSubTab, props.effectiveRole)) {
       const firstAllowed = getFirstAllowedNetworkSubTab(props.currentUser, props.effectiveRole);
       if (firstAllowed) {
@@ -101,168 +143,199 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = (props) =
     return computeSessionStats(props.vouchers, props.transactions || [], props.selectedVertical);
   }, [props.vouchers, props.transactions, props.selectedVertical]);
 
+  const leadsCount = storage.getCaptiveLeads().length;
+
   return (
     <div className="space-y-5">
-      {/* Sub-navigation Tabs (Strictly Filtered by Member Permissions) */}
+      {/* Calm Segmented Sub-navigation (Strictly Permission-Gated) */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap rounded-xl bg-[#121829] p-1 border border-[#1f283d] text-xs font-mono">
+        <div className="inline-flex flex-wrap rounded-xl bg-[#13151a] p-1 border border-[#242731] text-xs">
           {canSee('portal') && (
             <button
+              type="button"
               onClick={() => setActiveSubTab('portal')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
-                activeSubTab === 'portal' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'portal'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Smartphone className="w-3.5 h-3.5" />
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
               <span>Captive Portal</span>
+            </button>
+          )}
+
+          {canSee('leads') && (
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('leads')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'leads'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <UserCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Guest Leads</span>
+              <span className="font-mono text-[11px] opacity-80 tabular-nums">({leadsCount})</span>
             </button>
           )}
 
           {canSee('terminal') && (
             <button
+              type="button"
               onClick={() => setActiveSubTab('terminal')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
-                activeSubTab === 'terminal' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'terminal'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Terminal className="w-3.5 h-3.5" />
+              <Terminal className="w-3.5 h-3.5 shrink-0" />
               <span>Router Terminal</span>
             </button>
           )}
 
           {canSee('roaming') && (
             <button
+              type="button"
               onClick={() => setActiveSubTab('roaming')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
-                activeSubTab === 'roaming' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'roaming'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Repeat className="w-3.5 h-3.5" />
+              <Repeat className="w-3.5 h-3.5 shrink-0" />
               <span>Roaming Engine</span>
             </button>
           )}
 
           {canSee('bandwidth') && (
             <button
+              type="button"
               onClick={() => setActiveSubTab('bandwidth')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
-                activeSubTab === 'bandwidth' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'bandwidth'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Sliders className="w-3.5 h-3.5" />
+              <Sliders className="w-3.5 h-3.5 shrink-0" />
               <span>Bandwidth &amp; DNS</span>
             </button>
           )}
 
           {canSee('sessions') && (
             <button
+              type="button"
               onClick={() => setActiveSubTab('sessions')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
-                activeSubTab === 'sessions' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'sessions'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Clock className="w-3.5 h-3.5" />
-              <span>Session Duration</span>
-              <span className="px-1.5 py-0.5 rounded text-[9px] bg-cyan-950/60 text-cyan-300 border border-cyan-500/30">
-                {sessionStats.averageShortFormatted}
-              </span>
-            </button>
-          )}
-
-          {canSee('leads') && (
-            <button
-              onClick={() => setActiveSubTab('leads')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
-                activeSubTab === 'leads' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              <UserCheck className="w-3.5 h-3.5" />
-              <span>Guest Leads</span>
-              <span className="px-1.5 py-0.5 rounded text-[9px] bg-amber-950/60 text-amber-300 border border-amber-500/30">
-                {storage.getCaptiveLeads().length}
-              </span>
+              <Clock className="w-3.5 h-3.5 shrink-0" />
+              <span>Sessions</span>
             </button>
           )}
 
           {isBoss && canSee('team') && (
             <button
+              type="button"
               onClick={() => setActiveSubTab('team')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
-                activeSubTab === 'team' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'team'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Users className="w-3.5 h-3.5" />
+              <Users className="w-3.5 h-3.5 shrink-0" />
               <span>Team Dashboard</span>
             </button>
           )}
 
           {isBoss && canSee('security') && (
             <button
+              type="button"
               onClick={() => setActiveSubTab('security')}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
-                activeSubTab === 'security' ? 'bg-[#f05e17] text-white shadow-sm' : 'text-slate-400 hover:text-white'
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                activeSubTab === 'security'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
               }`}
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span>Security &amp; Passkeys</span>
             </button>
           )}
         </div>
 
-        {/* Database Shortcut Button (Super Admin Exclusive) */}
+        {/* Database Shortcut (Super Admin Exclusive) */}
         {isBoss && (
           <button
+            type="button"
             onClick={props.onOpenDatabaseModal}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono transition-colors cursor-pointer ${
-              props.isSupabaseConnected
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                : 'bg-[#121829] border-[#1f283d] text-slate-300 hover:border-slate-500'
-            }`}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#13151a] hover:bg-[#1a1d24] border border-[#242731] text-slate-300 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
           >
-            <Database className="w-3.5 h-3.5" />
-            <span>{props.isSupabaseConnected ? 'Supabase Active' : 'Configure Supabase DB'}</span>
+            <Database
+              className={`w-3.5 h-3.5 ${
+                props.isSupabaseConnected ? 'text-emerald-500' : 'text-slate-400'
+              }`}
+            />
+            <span>{props.isSupabaseConnected ? 'Supabase Active' : 'Configure Database'}</span>
           </button>
         )}
       </div>
 
-      {/* Session Duration Telemetry Quick-Glance Ribbon (Only if Sessions tab is allowed) */}
-      {canSee('sessions') && activeSubTab !== 'team' && (
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-[#0f1422] border border-[#232d42] text-xs font-mono">
-          <div className="flex flex-wrap items-center gap-4 sm:gap-6">
-            <div className="flex items-center gap-2">
-              <Clock className="w-4 h-4 text-cyan-400" />
-              <span className="text-slate-300 font-bold">SESSION TRACKING:</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500">Avg Duration:</span>
-              <span className="text-white font-extrabold text-sm">{sessionStats.averageFormatted}</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500">Max Connection:</span>
-              <span className="text-purple-300 font-extrabold text-sm">{sessionStats.maximumFormatted}</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500">Total Leases:</span>
-              <span className="text-cyan-300 font-bold">{sessionStats.totalSessions}</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="text-slate-500">Live Active:</span>
-              <span className="text-emerald-400 font-bold flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                {sessionStats.activeCount}
+      {/* Quiet Session Telemetry Strip (Visible on Network Tool views) */}
+      {canSee('sessions') && activeSubTab !== 'team' && activeSubTab !== 'security' && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-[#13151a] border border-[#242731] text-xs">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-slate-400">
+            <span className="flex items-center gap-1.5 text-slate-200 font-medium">
+              <Clock className="w-3.5 h-3.5 text-slate-400" />
+              <span>Session Summary</span>
+            </span>
+            <span>
+              Avg duration:{' '}
+              <strong className="text-white font-mono tabular-nums">
+                {sessionStats.averageFormatted}
+              </strong>
+            </span>
+            <span>
+              Longest:{' '}
+              <strong className="text-white font-mono tabular-nums">
+                {sessionStats.maximumFormatted}
+              </strong>
+            </span>
+            <span>
+              Leases:{' '}
+              <strong className="text-white font-mono tabular-nums">
+                {sessionStats.totalSessions}
+              </strong>
+            </span>
+            <span className="flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+              <span>
+                Active:{' '}
+                <strong className="text-emerald-500 font-mono tabular-nums">
+                  {sessionStats.activeCount}
+                </strong>
               </span>
-            </div>
+            </span>
           </div>
 
           <button
+            type="button"
             onClick={() => setActiveSubTab('sessions')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+            className={`px-3 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
               activeSubTab === 'sessions'
-                ? 'bg-[#f05e17] text-white shadow-sm'
-                : 'bg-[#161d31] hover:bg-[#202942] border border-[#232d42] text-slate-200'
+                ? 'bg-[#f05e17] text-white'
+                : 'bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-200'
             }`}
           >
-            <span>{activeSubTab === 'sessions' ? 'Viewing Logs Tab' : 'View Full Session Logs →'}</span>
+            {activeSubTab === 'sessions' ? 'Viewing Session Logs' : 'View Session Logs'}
           </button>
         </div>
       )}
@@ -314,8 +387,8 @@ export const NetworkSecurityView: React.FC<NetworkSecurityViewProps> = (props) =
           transactions={props.transactions || []}
           selectedVertical={props.selectedVertical}
           currency={props.currency}
-          title="Network & Security: Session Duration Tracking"
-          description="Calculates average and maximum connection time per user session from voucher devices, mobile money transactions, and live captive portal leases"
+          title="Session Duration Tracking"
+          description="Average and maximum connection time per guest session across voucher leases, mobile payments, and captive portal activity"
         />
       )}
 

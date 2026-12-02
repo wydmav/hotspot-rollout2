@@ -8,6 +8,7 @@ import net from 'net';
 import dotenv from 'dotenv';
 import { RouterOSRenderer } from './src/services/routerosRenderer.js';
 import { emailService } from './src/services/emailService.js';
+import { ensureKhetsiGateway, isKhetsiVisibleOnSplash, registerKhetsiRoutes } from './src/server/khetsiGateway.js';
 
 const WALLED_GARDEN_DOMAINS = [
   'api.paylesotho.co.ls',
@@ -23,6 +24,7 @@ const WALLED_GARDEN_DOMAINS = [
   'vouchers.ott-mobile.com',
   'api.ecocash.co.ls',
   'ecocash.co.ls',
+  'lpb.co.ls',
   'econet.co.ls'
 ];
 
@@ -1509,6 +1511,29 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
   const firstPlanPriceNum = Number.isFinite(Number(firstPlan.price)) ? Number(firstPlan.price) : 10;
   const firstPlanNameRaw = String(firstPlan.name || 'Daily Pass');
   const firstPlanNameHtml = escapeHtml(firstPlanNameRaw);
+  const khetsiSplashEnabled = isKhetsiVisibleOnSplash(serverStore);
+  const khetsiGwCfg = (serverStore.gateways || []).find((g: any) => g.provider === 'khetsi');
+  const khetsiBillerCode = escapeHtml(String(khetsiGwCfg?.billerCode || 'TCONNECT'));
+  const khetsiRowHtml = khetsiSplashEnabled
+    ? `
+          <div class="pay-row" id="gwRow_khetsi" onclick="selectGw('khetsi')" style="padding:7px 12px;">
+            <div class="pay-row-left">
+              <svg width="56" height="22" viewBox="0 0 240 76" fill="none" xmlns="http://www.w3.org/2000/svg" style="flex-shrink:0;">
+                <rect width="240" height="76" rx="10" fill="#062825" stroke="#0F766E" stroke-width="1.5"/>
+                <g transform="translate(14, 12)">
+                  <rect x="2" y="8" width="44" height="34" rx="8" fill="#0F766E" stroke="#34D399" stroke-width="2.4"/>
+                  <path d="M2 18 H46" stroke="#34D399" stroke-width="2.2"/>
+                  <rect x="30" y="22" width="16" height="12" rx="4" fill="#F59E0B"/>
+                  <circle cx="36" cy="28" r="2.2" fill="#062825"/>
+                  <text x="58" y="31" font-family="system-ui,-apple-system,sans-serif" font-weight="900" font-size="26" fill="#FFFFFF">KHETSI</text>
+                  <text x="59" y="46" font-family="system-ui,-apple-system,sans-serif" font-weight="700" font-size="10" fill="#34D399" letter-spacing="2.2">POSTBANK PAY</text>
+                </g>
+              </svg>
+              <span class="pay-row-title">Khetsi Pay (PostBank)</span>
+            </div>
+            <span class="pay-radio"></span>
+          </div>`
+    : '';
 
   const plansCardsHtml = plans.map((p: any, idx: number) => {
     const cleanName = String(p.name || 'Hotspot Pass');
@@ -2120,7 +2145,7 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
               <span class="pay-row-title">16-Digit OTT Voucher</span>
             </div>
             <span class="pay-radio"></span>
-          </div>
+          </div>${khetsiRowHtml}
         </div>
 
         <div class="field" id="payField">
@@ -2347,6 +2372,8 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
     if (!btn) return;
     if (selectedGw === 'ottvoucher') {
       btn.textContent = 'Redeem OTT Voucher & Connect \\u2192';
+    } else if (selectedGw === 'khetsi') {
+      btn.textContent = 'Pay M' + selectedPlanPrice + ' with Khetsi Pay & Connect \\u2192';
     } else {
       var gwName = selectedGw === 'ecocash' ? 'EcoCash' : 'M-Pesa';
       btn.textContent = 'Pay M' + selectedPlanPrice + ' with ' + gwName + ' & Connect \\u2192';
@@ -2367,7 +2394,7 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
   function selectGw(gw) {
     showErr('');
     selectedGw = gw;
-    ['mpesa', 'ecocash', 'ottvoucher'].forEach(function(k) {
+    ['mpesa', 'ecocash', 'ottvoucher', 'khetsi'].forEach(function(k) {
       var row = document.getElementById('gwRow_' + k);
       if (row) row.className = 'pay-row' + (k === gw ? ' active' : '');
     });
@@ -2383,6 +2410,14 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
         inp.maxLength = 19;
       }
       if (ctr) { ctr.style.display = 'inline'; ctr.textContent = '0 / 16 digits'; }
+    } else if (gw === 'khetsi') {
+      if (lbl) lbl.textContent = 'Khetsi Wallet Mobile Number (+266) *';
+      if (inp) {
+        inp.maxLength = 8;
+        inp.placeholder = '5xxxxxxx or 6xxxxxxx (any network)';
+        inp.value = step1Phone || '';
+      }
+      if (ctr) ctr.style.display = 'none';
     } else if (gw === 'mpesa') {
       if (lbl) lbl.textContent = 'Vodacom M-Pesa Number (+266) *';
       if (inp) {
@@ -2486,7 +2521,7 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
     var ussdDesc = document.getElementById('ussdPushDesc');
     var chkBtn = document.getElementById('ussdCheckNowBtn');
     var btn = document.getElementById('buySubmitBtn');
-    var gwLabel = selectedGw === 'ecocash' ? 'EcoCash' : 'M-Pesa';
+    var gwLabel = selectedGw === 'khetsi' ? 'Khetsi Pay (PostBank)' : (selectedGw === 'ecocash' ? 'EcoCash' : 'M-Pesa');
     if (ussdTitle) ussdTitle.textContent = '\\u2713 ' + gwLabel + ' Payment Confirmed!';
     if (ussdDesc) ussdDesc.innerHTML = 'Your <strong>' + gwLabel + '</strong> payment for <strong>' + selectedPlanName + ' (M' + selectedPlanPrice + ')</strong> is verified. Authenticating &amp; connecting now...';
     if (chkBtn) chkBtn.style.display = 'none';
@@ -2500,8 +2535,11 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
   function manualPollPayLesothoStatus() {
     if (!activeTxId || paymentCompleted) return;
     var chkBtn = document.getElementById('ussdCheckNowBtn');
-    if (chkBtn) chkBtn.textContent = 'Checking M-Pesa / EcoCash PIN confirmation...';
-    fetch('${baseUrl}/api/gateways/paylesotho/status/' + encodeURIComponent(activeTxId))
+    var statusUrl = selectedGw === 'khetsi'
+      ? ('${baseUrl}/api/gateways/khetsi/status/' + encodeURIComponent(activeTxId))
+      : ('${baseUrl}/api/gateways/paylesotho/status/' + encodeURIComponent(activeTxId));
+    if (chkBtn) chkBtn.textContent = selectedGw === 'khetsi' ? 'Checking Khetsi Pay (PostBank) confirmation...' : 'Checking M-Pesa / EcoCash PIN confirmation...';
+    fetch(statusUrl)
       .then(function(r) { return r.json(); })
       .then(function(st) {
         if (st && st.success && st.status === 'completed') {
@@ -2515,11 +2553,11 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
           if (btn) { btn.disabled = false; updateProceedButtonLabel(); }
           showErr(st.failureReason || st.errorMessage || 'Payment was not completed or was cancelled.');
         } else {
-          if (chkBtn) chkBtn.textContent = 'Still awaiting PIN confirmation — Tap to Check Again';
+          if (chkBtn) chkBtn.textContent = 'Still awaiting payment confirmation — Tap to Check Again';
         }
       })
       .catch(function() {
-        if (chkBtn) chkBtn.textContent = "I've Entered My PIN — Connect Now";
+        if (chkBtn) chkBtn.textContent = "I've Completed Payment — Connect Now";
       });
   }
 
@@ -2566,9 +2604,75 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
     }
 
     if (!/^[56]\\d{7}$/.test(val)) {
-      showErr('Please enter a valid 8-digit Lesotho mobile number starting with 5 (M-Pesa) or 6 (EcoCash).');
+      showErr('Please enter a valid 8-digit Lesotho mobile number starting with 5 or 6.');
       return false;
     }
+
+    if (selectedGw === 'khetsi') {
+      var kBtn = document.getElementById('buySubmitBtn');
+      if (kBtn) { kBtn.disabled = true; kBtn.textContent = 'Creating Khetsi Pay Reference...'; }
+      initiateDone = false;
+      paymentCompleted = false;
+      fetch('${baseUrl}/api/gateways/khetsi/initiate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(getGuestPayload({
+          phoneNumber: val,
+          amount: selectedPlanPrice,
+          planId: selectedPlanId,
+          planName: selectedPlanName,
+          durationSeconds: selectedPlanDurationSec,
+          routerId: '${escapeHtml(String(routerId || ''))}'
+        }))
+      }).then(function(r) { return r.json(); }).then(function(kData) {
+        initiateDone = true;
+        if (!kData || !kData.success || !kData.checkoutRef) {
+          if (kBtn) { kBtn.disabled = false; updateProceedButtonLabel(); }
+          showErr((kData && kData.message) ? kData.message : 'Unable to start Khetsi Pay checkout. Please try again.');
+          return;
+        }
+        activeTxId = kData.checkoutRef;
+        var ussdBoxK = document.getElementById('ussdPinPushBox');
+        var ussdTitleK = document.getElementById('ussdPushTitle');
+        var ussdDescK = document.getElementById('ussdPushDesc');
+        var chkBtnK = document.getElementById('ussdCheckNowBtn');
+        if (ussdTitleK) ussdTitleK.textContent = 'Khetsi Pay Reference: ' + kData.checkoutRef;
+        if (ussdDescK) {
+          ussdDescK.innerHTML = 'Pay <strong>M' + selectedPlanPrice + '</strong> via <strong>Khetsi App</strong>, <strong>*120*222#</strong>, or <strong>PostBank Internet Banking</strong> &rarr; Biller: <strong>${khetsiBillerCode}</strong> &rarr; Ref: <strong>' + kData.checkoutRef + '</strong>. You will connect automatically once confirmed.';
+        }
+        if (chkBtnK) { chkBtnK.style.display = 'block'; chkBtnK.textContent = "I've Paid via Khetsi — Connect Now"; }
+        if (ussdBoxK) ussdBoxK.style.display = 'block';
+        if (kBtn) { kBtn.disabled = true; kBtn.textContent = 'Waiting for Khetsi Pay (' + kData.checkoutRef + ')...'; }
+        var kAttempts = 0;
+        if (pollTimer) clearInterval(pollTimer);
+        pollTimer = setInterval(function() {
+          if (!activeTxId || paymentCompleted) return;
+          kAttempts++;
+          fetch('${baseUrl}/api/gateways/khetsi/status/' + encodeURIComponent(activeTxId))
+            .then(function(r) { return r.json(); })
+            .then(function(st) {
+              if (paymentCompleted) return;
+              if (st && st.success && st.status === 'completed') {
+                clearInterval(pollTimer);
+                completeDirectMobileMoneyAuth();
+              } else if (st && st.status === 'failed') {
+                clearInterval(pollTimer);
+                if (ussdBoxK) ussdBoxK.style.display = 'none';
+                if (kBtn) { kBtn.disabled = false; updateProceedButtonLabel(); }
+                showErr(st.failureReason || 'Khetsi payment was cancelled or failed.');
+              } else if (kAttempts > 180) {
+                clearInterval(pollTimer);
+              }
+            }).catch(function(){});
+        }, 2200);
+      }).catch(function() {
+        initiateDone = true;
+        if (kBtn) { kBtn.disabled = false; updateProceedButtonLabel(); }
+        showErr('Network error starting Khetsi Pay checkout.');
+      });
+      return false;
+    }
+
     if (selectedGw === 'mpesa' && val.charAt(0) !== '5') {
       showErr('Vodacom M-Pesa numbers must start with 5 (e.g. 5XXXXXXX). For 6XXXXXXX numbers, select EcoCash.');
       return false;
@@ -3164,10 +3268,13 @@ function loadServerPortalStore(): ServerPortalStore {
     partnerWebhookLogs: Array.isArray(rawStore?.partnerWebhookLogs) ? rawStore.partnerWebhookLogs : []
   };
 
-  // Remove standalone ecocash gateway if present in persisted store
+  // Keep PayLesotho, OTT Voucher, and Khetsi Pay (PostBank) gateways in persisted store
   store.gateways = (Array.isArray(rawStore?.gateways) ? rawStore.gateways : []).filter(
-    (g: any) => g.provider === 'paylesotho' || g.provider === 'ottvoucher'
+    (g: any) => g.provider === 'paylesotho' || g.provider === 'ottvoucher' || g.provider === 'khetsi'
   );
+  (store as any).khetsiTraces = Array.isArray(rawStore?.khetsiTraces) ? rawStore.khetsiTraces : [];
+  (store as any).khetsiCheckouts = Array.isArray(rawStore?.khetsiCheckouts) ? rawStore.khetsiCheckouts : [];
+  (store as any).khetsiIdempotency = rawStore?.khetsiIdempotency && typeof rawStore.khetsiIdempotency === 'object' ? rawStore.khetsiIdempotency : {};
 
   // Official Live PayLesotho Bearer Token for Merchant "T-Connect" (M-Pesa: 62915, EcoCash: 63165430)
   // Loaded from server .env (mode 0600, gitignored) — never hardcoded in source
@@ -3306,6 +3413,9 @@ function loadServerPortalStore(): ServerPortalStore {
       ottGw.endpointUrl = 'https://api.ottlesotho.com';
     }
   }
+
+  // Ensure Khetsi Pay (PostBank) unified gateway is initialized with cryptographic outbound tokens
+  ensureKhetsiGateway(store);
 
   try {
     const serialized = JSON.stringify(store, null, 2);
@@ -3730,6 +3840,7 @@ app.get('/api/gateways', (_req: Request, res: Response) => {
     apiKey: maskSecretLast4(gw.apiKey),
     apiSecret: maskSecretLast4(gw.apiSecret),
     apiPassword: maskSecretLast4(gw.apiPassword),
+    clientSecret: maskSecretLast4(gw.clientSecret),
     bearerToken: maskSecretLast4(gw.bearerToken),
     ottBearerToken: maskSecretLast4(gw.ottBearerToken),
     webhookSecret: maskSecretLast4(gw.webhookSecret),
@@ -3926,10 +4037,31 @@ app.post('/api/gateways/sync', requireAdminAuth(['Owner', 'Super Admin', 'Admin'
   const { gateways, vouchers, supabaseConfig, explicitCredentialUpdate } = req.body || {};
   if (Array.isArray(gateways)) {
     const filtered = gateways.filter(
-      (g: any) => g.provider === 'paylesotho' || g.provider === 'ottvoucher'
+      (g: any) => g.provider === 'paylesotho' || g.provider === 'ottvoucher' || g.provider === 'khetsi'
     );
     serverStore.gateways = filtered.map((incoming: any) => {
       const existing = serverStore.gateways.find((e: any) => e.provider === incoming.provider) || {};
+      if (incoming.provider === 'khetsi') {
+        const mergedKhetsi = {
+          ...existing,
+          ...incoming,
+          provider: 'khetsi',
+          name: 'Khetsi Pay (PostBank)',
+          clientId: existing.clientId || incoming.clientId,
+          clientSecret: existing.clientSecret || (!isMaskedSecretInput(incoming.clientSecret) ? incoming.clientSecret : ''),
+          bearerToken: existing.bearerToken || (!isMaskedSecretInput(incoming.bearerToken) ? incoming.bearerToken : ''),
+          webhookSecret: existing.webhookSecret || (!isMaskedSecretInput(incoming.webhookSecret) ? incoming.webhookSecret : ''),
+          apiKey: existing.bearerToken || existing.apiKey || '',
+          apiSecret: existing.clientSecret || existing.apiSecret || '',
+          billerCode: String(incoming.billerCode || existing.billerCode || 'TCONNECT').trim(),
+          merchantId: String(incoming.merchantId || existing.merchantId || 'LPB-TCONNECT').trim(),
+          showOnLiveSplash: incoming.showOnLiveSplash !== undefined ? Boolean(incoming.showOnLiveSplash) : Boolean(existing.showOnLiveSplash),
+          requireHmacSignature: incoming.requireHmacSignature !== undefined ? Boolean(incoming.requireHmacSignature) : Boolean(existing.requireHmacSignature),
+          outboundPushUrl: incoming.outboundPushUrl !== undefined ? String(incoming.outboundPushUrl || '').trim() : (existing.outboundPushUrl || '')
+        };
+        delete mergedKhetsi.secretsMasked;
+        return mergedKhetsi;
+      }
       const incomingKey = String(incoming.apiKey || '').replace(/^Bearer\s+/i, '').trim();
       const incomingPass = String(incoming.apiPassword || '').trim();
       const existingKey = !isMaskedSecretInput(existing.apiKey) ? String(existing.apiKey || '').replace(/^Bearer\s+/i, '').trim() : '';
@@ -4057,6 +4189,7 @@ app.post('/api/gateways/sync', requireAdminAuth(['Owner', 'Super Admin', 'Admin'
       }
       return merged;
     });
+    ensureKhetsiGateway(serverStore);
   }
   if (Array.isArray(vouchers)) {
     // Merge vouchers preserving 'used' status so server-redeemed vouchers are never reset to 'active'
@@ -8865,6 +8998,15 @@ const monitoredRouters = new Map<string, MonitoredRouter>();
 const routerWireGuardIpAllocations = new Map<string, string>();
 let nextWireGuardOctetOffset = 10; // Starts at 10.99.1.10
 
+// Register Khetsi Pay (PostBank) unified single-API-gateway, outbound token auth, sandbox wire inspector & docs
+registerKhetsiRoutes(app, {
+  serverStore,
+  saveServerPortalStore,
+  monitoredRouters,
+  requireAdminAuth,
+  resolveDistrictForRouter
+});
+
 // E5 & AT-13: Allocate a unique /32 WireGuard tunnel IP (10.99.1.10 - 10.99.254.250) per router
 function allocateRouterWireGuardIp(routerId: string, existingCandidate?: string): string {
   const cleanId = String(routerId || 'rt_generic').trim();
@@ -9400,6 +9542,7 @@ app.get('/api/realtime/snapshot', requireAdminAuth(), (_req: Request, res: Respo
     apiKey: maskSecretLast4(gw.apiKey),
     apiSecret: maskSecretLast4(gw.apiSecret),
     apiPassword: maskSecretLast4(gw.apiPassword),
+    clientSecret: maskSecretLast4(gw.clientSecret),
     bearerToken: maskSecretLast4(gw.bearerToken),
     ottBearerToken: maskSecretLast4(gw.ottBearerToken),
     webhookSecret: maskSecretLast4(gw.webhookSecret),
