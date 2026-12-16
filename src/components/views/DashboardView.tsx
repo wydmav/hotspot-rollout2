@@ -20,13 +20,20 @@ import {
   ShieldCheck,
   Power,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  TrendingUp
 } from 'lucide-react';
 import { RouterDevice, PaymentTransaction, HotspotPlan, Voucher, VerticalType, ScopePortalConfig } from '../../types';
 import { TransactionTrendsChart } from './TransactionTrendsChart';
 import { RegionalFleetMap } from './RegionalFleetMap';
 import { DEFAULT_SCOPE_CONFIGS } from './ScopeCaptivePortalBuilder';
 import { storage } from '../../services/storage';
+import {
+  buildUnifiedSettlementLedger,
+  summarizeSettlementLedger,
+  matchesVerticalScope,
+  formatRouterMemoryPercent
+} from '../../utils/settlementLedger';
 
 interface DashboardViewProps {
   routers: RouterDevice[];
@@ -143,6 +150,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [devicePage, setDevicePage] = useState<number>(1);
   const [tickNowMs, setTickNowMs] = useState<number>(() => Date.now());
   const [togglingSessionId, setTogglingSessionId] = useState<string | null>(null);
+  const [freeConversionRate, setFreeConversionRate] = useState<number>(0.20);
 
   const fetchGuestRegistry = useCallback(async () => {
     try {
@@ -287,26 +295,39 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         });
   }, [routers, selectedVertical]);
 
-  const filteredTransactions = useMemo(() => {
-    return selectedVertical === 'all'
-      ? transactions
-      : transactions.filter(t => {
-          if (selectedVertical === 'village' || selectedVertical === 'community') {
-            return t.vertical === 'village' || t.vertical === 'community';
-          }
-          return t.vertical === selectedVertical;
-        });
-  }, [transactions, selectedVertical]);
-
-  const completedTransactions = useMemo(
-    () => filteredTransactions.filter(t => t.status === 'completed'),
-    [filteredTransactions]
+  // Single-source-of-truth settled payment ledger (matches Transaction Ledger to the exact cent & count)
+  const settledLedger = useMemo(
+    () =>
+      buildUnifiedSettlementLedger({
+        transactions,
+        guestEvents: serverGuestRecords,
+        vouchers,
+        plans,
+        selectedVertical
+      }),
+    [transactions, serverGuestRecords, vouchers, plans, selectedVertical]
   );
 
-  const totalRevenue = useMemo(
-    () => completedTransactions.reduce((acc, curr) => acc + curr.amount, 0),
-    [completedTransactions]
+  const settlementSummary = useMemo(
+    () => summarizeSettlementLedger(settledLedger),
+    [settledLedger]
   );
+
+  const dailyPassPrice = useMemo(() => {
+    const daily = plans.find((p) => {
+      const n = `${p.name || ''} ${(p as any).duration || ''}`.toLowerCase();
+      return (
+        n.includes('daily') ||
+        n.includes('24h') ||
+        n.includes('24-hour') ||
+        n.includes('24 hour') ||
+        n.includes('1 day')
+      );
+    });
+    return Math.max(1, Number(daily?.price ?? plans[0]?.price ?? 10));
+  }, [plans]);
+
+  const totalRevenue = settlementSummary.totalRevenue;
 
   // Merge server guest records + local storage sessions + redeemed vouchers into unified Connected/Disconnected device list
   const unifiedDevices = useMemo<UnifiedGuestDeviceRecord[]>(() => {
@@ -536,179 +557,148 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const onlineRoutersCount = filteredRouters.filter(r => r.status === 'online').length;
   const offlineRoutersCount = filteredRouters.length - onlineRoutersCount;
 
-  // Real-time Finance & Commercial Attribution Summary (Free Mode Leads vs M-Pesa, EcoCash & Direct 16-Digit OTT Voucher)
+  // Real-time Finance & Commercial Attribution Summary
+  // Paid totals come strictly from the unified settlement ledger so:
+  // Mobile Revenue === Verified Revenue === M-Pesa + EcoCash + Khetsi + 16-Digit OTT
   const commercialSummary = useMemo(() => {
     const localLeads = storage.getCaptiveLeads() || [];
-    const byKey = new Map<string, any>();
-
-    const matchesScope = (v?: string) => {
-      if (selectedVertical === 'all' || !v) return true;
-      if (selectedVertical === 'village' || selectedVertical === 'community') {
-        return v === 'village' || v === 'community';
-      }
-      return v === selectedVertical;
-    };
+    const freeByKey = new Map<string, any>();
 
     for (const ev of serverGuestRecords) {
       const sc = ev.scope || ev.vertical || 'hotspot';
-      if (!matchesScope(sc)) continue;
-      const key = String(ev.id || '').replace(/^lead_srv_|^lead_/, '');
-      byKey.set(key, ev);
-    }
-
-    for (const l of localLeads) {
-      const sc = l.scope || l.vertical || 'hotspot';
-      if (!matchesScope(sc)) continue;
-      const key = String(l.id || '').replace(/^lead_srv_|^lead_/, '');
-      if (!byKey.has(key)) {
-        byKey.set(key, l);
-      }
-    }
-
-    let freeCount = 0;
-    let paidCount = 0;
-    let mpesaCount = 0;
-    let mpesaRev = 0;
-    let ecocashCount = 0;
-    let ecocashRev = 0;
-    let khetsiCount = 0;
-    let khetsiRev = 0;
-    let ottCount = 0;
-    let ottRev = 0;
-
-    for (const item of byKey.values()) {
-      const methodRaw = String(item.paymentMethod || item.mode || '').toLowerCase();
-      const isPaidItem =
-        item.accessType === 'paid' ||
-        methodRaw === 'mpesa' ||
-        methodRaw === 'ecocash' ||
-        methodRaw === 'khetsi' ||
-        methodRaw === 'ottvoucher' ||
-        (Number(item.amount) || 0) > 0;
-
-      if (!isPaidItem) {
-        freeCount++;
-      } else {
-        paidCount++;
-        const amt = Math.max(0, Number(item.amount) || 10);
-        if (methodRaw === 'mpesa') {
-          mpesaCount++;
-          mpesaRev += amt;
-        } else if (methodRaw === 'ecocash') {
-          ecocashCount++;
-          ecocashRev += amt;
-        } else if (methodRaw === 'khetsi') {
-          khetsiCount++;
-          khetsiRev += amt;
-        } else {
-          ottCount++;
-          ottRev += amt;
-        }
-      }
-    }
-
-    // Reconcile any completed transactions not yet in guestEvents
-    const TotalPaidRev = Math.max(totalRevenue, mpesaRev + ecocashRev + khetsiRev + ottRev);
-
-    return {
-      totalLeads: freeCount + paidCount,
-      freeCount,
-      paidCount,
-      paidRevenue: TotalPaidRev,
-      mpesaCount,
-      mpesaRev,
-      ecocashCount,
-      ecocashRev,
-      khetsiCount,
-      khetsiRev,
-      ottCount,
-      ottRev
-    };
-  }, [serverGuestRecords, selectedVertical, totalRevenue, transactions]);
-
-  // Real-time merged transactions list (settled local ledger + live paid guest checkouts from /api/portal/guest-connect)
-  // so Daily Transaction Trends & Revenue Growth updates immediately on every 5s telemetry poll
-  const liveTrendTransactions = useMemo<PaymentTransaction[]>(() => {
-    const merged: PaymentTransaction[] = [...completedTransactions];
-    const seenIds = new Set(
-      completedTransactions.map((t) =>
-        String(t.transactionRef || t.voucherCodeIssued || t.id || '').toLowerCase()
-      )
-    );
-
-    const matchesScope = (v?: string) => {
-      if (selectedVertical === 'all' || !v) return true;
-      if (selectedVertical === 'village' || selectedVertical === 'community') {
-        return v === 'village' || v === 'community';
-      }
-      return v === selectedVertical;
-    };
-
-    for (const ev of serverGuestRecords) {
-      const sc = String(ev.scope || ev.vertical || 'hotspot');
-      if (!matchesScope(sc)) continue;
+      if (!matchesVerticalScope(sc, selectedVertical)) continue;
       const methodRaw = String(ev.paymentMethod || ev.mode || '').toLowerCase();
-      const amountVal = Number(ev.amount) || 0;
-      const isPaidEv =
+      const isPaidItem =
         ev.accessType === 'paid' ||
         methodRaw === 'mpesa' ||
         methodRaw === 'ecocash' ||
         methodRaw === 'khetsi' ||
         methodRaw === 'ottvoucher' ||
-        amountVal > 0;
-      if (!isPaidEv) continue;
-
-      const refKey = String(ev.transactionRef || ev.voucherCode || ev.transactionId || ev.id || '').toLowerCase();
-      if (refKey && seenIds.has(refKey)) continue;
-      if (refKey) seenIds.add(refKey);
-
-      const providerVal: PaymentTransaction['provider'] =
-        methodRaw === 'mpesa'
-          ? 'paylesotho'
-          : methodRaw === 'ecocash'
-          ? 'ecocash'
-          : methodRaw === 'khetsi'
-          ? 'khetsi'
-          : 'ottvoucher';
-
-      const normalizedVertical: VerticalType =
-        sc === 'stadium' || sc === 'park' || sc === 'bus' || sc === 'community' || sc === 'village'
-          ? (sc as VerticalType)
-          : 'hotspot';
-
-      const ts = ev.connectedAt || ev.startedAt || new Date().toISOString();
-
-      merged.push({
-        id: `live_tx_${ev.id || refKey}`,
-        transactionRef: ev.transactionRef || ev.voucherCode || ev.transactionId || ev.id || `LIVE-${Date.now()}`,
-        provider: providerVal,
-        channel: methodRaw || 'ottvoucher',
-        planId: ev.planId || 'live_plan',
-        planName: ev.planName || 'Hotspot Pass',
-        amount: amountVal > 0 ? amountVal : 10,
-        currency,
-        phoneNumber: ev.phone || ev.guestPhone || '',
-        customerName: ev.guestName || undefined,
-        customerEmail: ev.email || ev.guestEmail || undefined,
-        siteName: ev.siteName || ev.venuePurchasedAt || 'T-Connect Hotspot',
-        voucherCodeIssued: ev.voucherCode || undefined,
-        status: 'completed',
-        debugLogs: {
-          requestTimestamp: ts,
-          endpoint: '/api/portal/guest-connect',
-          httpStatus: 200,
-          signatureVerified: true,
-          rawPayload: null,
-          rawResponse: null
-        },
-        createdAt: ts,
-        completedAt: ts,
-        vertical: normalizedVertical
-      });
+        (Number(ev.amount) || 0) > 0;
+      if (isPaidItem) continue;
+      const key = String(ev.id || '').replace(/^lead_srv_|^lead_/, '');
+      freeByKey.set(key, ev);
     }
 
-    return merged;
-  }, [completedTransactions, serverGuestRecords, selectedVertical, currency]);
+    for (const l of localLeads) {
+      const sc = l.scope || l.vertical || 'hotspot';
+      if (!matchesVerticalScope(sc, selectedVertical)) continue;
+      const methodRaw = String((l as any).paymentMethod || l.mode || '').toLowerCase();
+      const isPaidItem =
+        (l as any).accessType === 'paid' ||
+        methodRaw === 'mpesa' ||
+        methodRaw === 'ecocash' ||
+        methodRaw === 'khetsi' ||
+        methodRaw === 'ottvoucher' ||
+        (Number((l as any).amount) || 0) > 0;
+      if (isPaidItem) continue;
+      const key = String(l.id || '').replace(/^lead_srv_|^lead_/, '');
+      if (!freeByKey.has(key)) {
+        freeByKey.set(key, l);
+      }
+    }
+
+    const freeItems = Array.from(freeByKey.values());
+    const freeCount = freeItems.length;
+
+    // Observed active day span across real Free Mode leads (used for auditable 30-day run-rate projection)
+    const freeDayTimestamps = freeItems
+      .map((item) => new Date(item.connectedAt || item.startedAt || item.createdAt || '').getTime())
+      .filter((ms) => Number.isFinite(ms) && ms > 0);
+    let activeFreeDays = 1;
+    if (freeDayTimestamps.length > 1) {
+      const minMs = Math.min(...freeDayTimestamps);
+      const maxMs = Math.max(...freeDayTimestamps);
+      const spanDays = Math.floor((maxMs - minMs) / 86400000) + 1;
+      activeFreeDays = Math.max(1, Math.min(30, spanDays));
+    }
+
+    const paidCount = settlementSummary.totalCount;
+    const paidRevenue = settlementSummary.totalRevenue;
+
+    return {
+      totalLeads: freeCount + paidCount,
+      freeCount,
+      activeFreeDays,
+      paidCount,
+      paidRevenue,
+      mpesaCount: settlementSummary.mpesaCount,
+      mpesaRev: settlementSummary.mpesaRev,
+      ecocashCount: settlementSummary.ecocashCount,
+      ecocashRev: settlementSummary.ecocashRev,
+      khetsiCount: settlementSummary.khetsiCount,
+      khetsiRev: settlementSummary.khetsiRev,
+      ottCount: settlementSummary.ottCount,
+      ottRev: settlementSummary.ottRev
+    };
+  }, [serverGuestRecords, selectedVertical, settlementSummary]);
+
+  const freeModeProjection = useMemo(() => {
+    const grossValue = Number((commercialSummary.freeCount * dailyPassPrice).toFixed(2));
+    const projectedBuyers = Math.round(commercialSummary.freeCount * freeConversionRate);
+    const projectedRevenue = Number(
+      (commercialSummary.freeCount * freeConversionRate * dailyPassPrice).toFixed(2)
+    );
+    const avgDailyFreeLeads =
+      commercialSummary.activeFreeDays > 0
+        ? commercialSummary.freeCount / commercialSummary.activeFreeDays
+        : 0;
+    const monthlyRunRate = Number(
+      (avgDailyFreeLeads * freeConversionRate * dailyPassPrice * 30).toFixed(2)
+    );
+    return {
+      grossValue,
+      projectedBuyers,
+      projectedRevenue,
+      avgDailyFreeLeads,
+      monthlyRunRate
+    };
+  }, [commercialSummary.freeCount, commercialSummary.activeFreeDays, dailyPassPrice, freeConversionRate]);
+
+  // Unified settled payments fed straight into TransactionTrendsChart so chart totals match Fleet Overview & Ledger
+  const liveTrendTransactions = useMemo<PaymentTransaction[]>(() => {
+    return settledLedger.map((row) => ({
+      id: row.id,
+      transactionRef: row.reference,
+      provider:
+        row.channel === 'mpesa'
+          ? 'paylesotho'
+          : row.channel === 'ecocash'
+          ? 'ecocash'
+          : row.channel === 'khetsi'
+          ? 'khetsi'
+          : 'ottvoucher',
+      channel: row.channel === 'ott' ? 'ottvoucher' : row.channel,
+      planId: 'settled_plan',
+      planName: row.planName,
+      amount: row.amount,
+      currency,
+      phoneNumber: row.phone,
+      customerName: row.customer,
+      siteName: row.siteName,
+      voucherCodeIssued: row.ottPin,
+      status: 'completed',
+      debugLogs: {
+        requestTimestamp: row.timestamp,
+        endpoint: '/api/portal/guest-connect',
+        httpStatus: 200,
+        signatureVerified: true,
+        rawPayload: null,
+        rawResponse: null
+      },
+      createdAt: row.timestamp,
+      completedAt: row.timestamp,
+      vertical: (
+        row.vertical === 'stadium' ||
+        row.vertical === 'park' ||
+        row.vertical === 'bus' ||
+        row.vertical === 'community' ||
+        row.vertical === 'village'
+          ? row.vertical
+          : 'hotspot'
+      ) as VerticalType
+    }));
+  }, [settledLedger, currency]);
 
   const liveUsageEvents = useMemo(
     () =>
@@ -910,7 +900,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               {currency}{totalRevenue.toFixed(2)}
             </span>
             <span className="text-xs font-medium text-emerald-500 tabular-nums">
-              {completedTransactions.length} verified
+              {settlementSummary.totalCount} verified
             </span>
           </div>
           <div className="flex items-center justify-between text-xs text-slate-400 pt-2 border-t border-[#242731]">
@@ -1004,6 +994,86 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             >
               Manage &rarr;
             </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ================================================================= */}
+      {/* FREE MODE REVENUE PROJECTIONS (REAL LEADS × DAILY PASS PRICE)     */}
+      {/* ================================================================= */}
+      <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-amber-400" />
+              <span>Free Mode Revenue Projections</span>
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5 tabular-nums">
+              Estimated Paid Mode upside from{' '}
+              <strong className="text-slate-200 font-medium">{commercialSummary.freeCount}</strong> real Free Mode leads
+              at <strong className="text-slate-200 font-mono">{currency}{dailyPassPrice.toFixed(2)}</strong>/Daily Pass
+              (also plotted on the Trends Graph below)
+            </p>
+          </div>
+
+          <div className="inline-flex items-center gap-1 bg-[#1a1d24] p-1 rounded-lg border border-[#242731] self-start md:self-auto">
+            {[
+              { rate: 0.10, label: '10% Conservative' },
+              { rate: 0.20, label: '20% Target' },
+              { rate: 0.35, label: '35% Strong' }
+            ].map((tier) => (
+              <button
+                key={tier.rate}
+                type="button"
+                onClick={() => setFreeConversionRate(tier.rate)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  freeConversionRate === tier.rate
+                    ? 'bg-[#f05e17] text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {tier.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="bg-[#0b0c0f] border border-[#242731] rounded-xl p-3.5">
+            <div className="text-xs text-slate-400 font-medium">
+              Gross Free Traffic Value (100%)
+            </div>
+            <div className="text-xl font-semibold text-white font-mono mt-1.5 tabular-nums">
+              {currency}{freeModeProjection.grossValue.toFixed(2)}
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
+              {commercialSummary.freeCount} leads &times; {currency}{dailyPassPrice.toFixed(2)} Daily Pass
+            </div>
+          </div>
+
+          <div className="bg-[#0b0c0f] border border-amber-500/30 rounded-xl p-3.5">
+            <div className="text-xs text-amber-300 font-medium">
+              Projected Revenue ({Math.round(freeConversionRate * 100)}% Conversion)
+            </div>
+            <div className="text-xl font-semibold text-amber-400 font-mono mt-1.5 tabular-nums">
+              {currency}{freeModeProjection.projectedRevenue.toFixed(2)}
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
+              ~{freeModeProjection.projectedBuyers} projected paid buyers from captured leads
+            </div>
+          </div>
+
+          <div className="bg-[#0b0c0f] border border-[#242731] rounded-xl p-3.5">
+            <div className="text-xs text-slate-400 font-medium">
+              30-Day Monthly Run-Rate
+            </div>
+            <div className="text-xl font-semibold text-emerald-400 font-mono mt-1.5 tabular-nums">
+              {currency}{freeModeProjection.monthlyRunRate.toFixed(2)}
+            </div>
+            <div className="text-[11px] text-slate-400 mt-1 tabular-nums">
+              {freeModeProjection.avgDailyFreeLeads.toFixed(1)} free leads/day over {commercialSummary.activeFreeDays}{' '}
+              {commercialSummary.activeFreeDays === 1 ? 'day' : 'days'} &times; 30d
+            </div>
           </div>
         </div>
       </div>
@@ -1364,13 +1434,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   };
                   const resolvedScopeLabel = scopeLabelMap[rt.vertical || 'hotspot'] || 'Hotspot';
 
+                  const splashActiveWhileSilent = Boolean(
+                    !isOnline && (rt as any).splashActiveWhileHeartbeatSilent
+                  );
+                  const normalizedRam = formatRouterMemoryPercent(rt.memoryUsage);
+
                   return (
                     <tr key={rt.id} className="hover:bg-[#1a1d24]/70 transition-colors">
                       <td className="py-3 px-3.5">
                         <div className="font-semibold text-white flex items-center gap-2">
                           <span
                             className={`w-2 h-2 rounded-full shrink-0 ${
-                              isOnline ? 'bg-emerald-500' : 'bg-rose-500'
+                              isOnline
+                                ? 'bg-emerald-500'
+                                : splashActiveWhileSilent
+                                  ? 'bg-amber-400'
+                                  : 'bg-rose-500'
                             }`}
                           />
                           <span>{rt.name}</span>
@@ -1390,6 +1469,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             <span className="text-xs font-medium text-emerald-500">Online</span>
                             <div className="text-[11px] text-slate-400 font-mono">
                               {rt.lastHeartbeat || 'Just now'}
+                            </div>
+                          </div>
+                        ) : splashActiveWhileSilent ? (
+                          <div className="space-y-0.5">
+                            <span className="text-xs font-medium text-amber-400">
+                              Splash Active · Re-sync Heartbeat
+                            </span>
+                            <div className="text-[11px] text-slate-400 font-mono">
+                              Heartbeat quiet ({rt.lastHeartbeat || 'Offline'})
                             </div>
                           </div>
                         ) : (
@@ -1434,7 +1522,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <td className="py-3 px-3.5 font-mono">
                         {isOnline ? (
                           <span className="text-slate-300 tabular-nums">
-                            CPU {rt.cpuLoad ?? 8}% · RAM {rt.memoryUsage ?? 22}%
+                            CPU {Math.min(100, Math.max(0, Math.round(Number(rt.cpuLoad) || 0)))}% · RAM {normalizedRam}%
                           </span>
                         ) : (
                           <span className="text-slate-500">&mdash;</span>
@@ -1489,6 +1577,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         currency={currency}
         selectedVertical={selectedVertical}
         onNavigateTab={onNavigateTab}
+        dailyPassPrice={dailyPassPrice}
+        freeConversionRate={freeConversionRate}
+        onFreeConversionRateChange={setFreeConversionRate}
       />
     </div>
   );

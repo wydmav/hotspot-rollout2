@@ -28,6 +28,10 @@ import { HotspotPlan, Voucher, VerticalType, PaymentTransaction } from '../../ty
 import { ExportService } from '../../services/exportService';
 import { storage } from '../../services/storage';
 import { copyToClipboard } from '../../utils/clipboard';
+import {
+  buildUnifiedSettlementLedger,
+  summarizeSettlementLedger
+} from '../../utils/settlementLedger';
 
 interface PlansVouchersViewProps {
   plans: HotspotPlan[];
@@ -41,6 +45,7 @@ interface PlansVouchersViewProps {
   voucherThreshold?: number;
   onUpdateVoucherThreshold?: (threshold: number) => void;
   onTriggerVoucherCheck?: () => void;
+  onOpenTransactionLedger?: () => void;
 }
 
 export const PlansVouchersView: React.FC<PlansVouchersViewProps> = ({
@@ -50,11 +55,10 @@ export const PlansVouchersView: React.FC<PlansVouchersViewProps> = ({
   onCreatePlan,
   selectedVertical,
   currency,
+  onOpenTransactionLedger
 }) => {
   const [voucherSearch, setVoucherSearch] = useState('');
-  const [ledgerChannelFilter, setLedgerChannelFilter] = useState<'all' | 'mpesa' | 'ecocash' | 'ott'>('all');
   const [liveGuestEvents, setLiveGuestEvents] = useState<any[]>([]);
-  const [copiedVoucherId, setCopiedVoucherId] = useState<string | null>(null);
   const [showCreatePlanModal, setShowCreatePlanModal] = useState(false);
   const [editingPlan, setEditingPlan] = useState<HotspotPlan | null>(null);
   const [confirmDeletePlanId, setConfirmDeletePlanId] = useState<string | null>(null);
@@ -107,156 +111,34 @@ export const PlansVouchersView: React.FC<PlansVouchersViewProps> = ({
     return matchesVertical && matchesSearch;
   });
 
-  // Unified real-time M-Pesa, EcoCash & 16-Digit OTT Ledger (mirrors Fleet Overview)
-  const unifiedPaymentLedger = React.useMemo(() => {
-    type LedgerRow = {
-      id: string;
-      channel: 'mpesa' | 'ecocash' | 'ott';
-      channelLabel: string;
-      reference: string;
-      customer: string;
-      phone: string;
-      planName: string;
-      amount: number;
-      siteName: string;
-      vertical: string;
-      mac: string;
-      timestamp: string;
-      status: string;
-      durationHours: number;
-      voucherId?: string;
-    };
-
-    const rows: LedgerRow[] = [];
-    const seenKeys = new Set<string>();
-
-    // 1. Live server guest-connect paid records (M-Pesa, EcoCash, OTT Voucher)
-    liveGuestEvents.forEach((ev: any) => {
-      const isFree = ev.accessType === 'free' || ev.mode === 'free' || ev.paymentMethod === 'free_wifi';
-      const amt = Number(ev.amount) || 0;
-      if (isFree && amt <= 0) return;
-
-      const rawMethod = String(ev.paymentMethod || ev.mode || '').toLowerCase();
-      const channel: 'mpesa' | 'ecocash' | 'ott' = rawMethod.includes('mpesa')
-        ? 'mpesa'
-        : rawMethod.includes('ecocash')
-          ? 'ecocash'
-          : 'ott';
-      const ref = String(ev.transactionRef || ev.ottVoucherPin || ev.voucherCode || ev.id || 'PAID');
-      const dedupeKey = `${channel}_${ref}_${String(ev.mac || ev.clientMac || '').toUpperCase()}`;
-      if (seenKeys.has(dedupeKey)) return;
-      seenKeys.add(dedupeKey);
-
-      const durSec = Number(ev.durationSeconds) || (amt >= 180 ? 2592000 : amt >= 50 ? 604800 : 86400);
-      rows.push({
-        id: `ev_${ev.id || dedupeKey}`,
-        channel,
-        channelLabel: channel === 'mpesa' ? 'M-Pesa' : channel === 'ecocash' ? 'EcoCash' : '16-Digit OTT',
-        reference: ref,
-        customer: String(ev.guestName || `${ev.firstName || ''} ${ev.lastName || ''}`.trim() || 'Hotspot Subscriber'),
-        phone: String(ev.guestPhone || ev.phone || '—'),
-        planName: String(ev.planName || (amt >= 180 ? 'Monthly Pass' : amt >= 50 ? 'Weekly Pass' : 'Daily Pass')),
-        amount: amt > 0 ? amt : 10,
-        siteName: String(ev.siteName || ev.routerName || 'T-Connect Hotspot'),
-        vertical: String(ev.scope || ev.vertical || 'hotspot').toLowerCase(),
-        mac: String(ev.mac || ev.clientMac || 'AUTO').toUpperCase(),
-        timestamp: String(ev.capturedAt || new Date().toISOString()),
-        status: 'SETTLED',
-        durationHours: Math.max(1, Math.round(durSec / 3600))
-      });
-    });
-
-    // 2. Completed PayLesotho / M-Pesa / EcoCash / OTT transactions
-    transactions.forEach((tx) => {
-      if (tx.status !== 'completed') return;
-      const rawProv = String(tx.channel || tx.provider || '').toLowerCase();
-      const channel: 'mpesa' | 'ecocash' | 'ott' = rawProv.includes('mpesa')
-        ? 'mpesa'
-        : rawProv.includes('ecocash')
-          ? 'ecocash'
-          : 'ott';
-      const ref = String(tx.transactionRef || tx.ottVoucherPin || tx.voucherCodeIssued || tx.id);
-      if (rows.some((r) => r.reference === ref)) return;
-      rows.push({
-        id: `tx_${tx.id}`,
-        channel,
-        channelLabel: channel === 'mpesa' ? 'M-Pesa' : channel === 'ecocash' ? 'EcoCash' : '16-Digit OTT',
-        reference: ref,
-        customer: String(tx.customerName || 'Mobile Subscriber'),
-        phone: String(tx.phoneNumber || '—'),
-        planName: String(tx.planName || 'Hotspot Pass'),
-        amount: Number(tx.amount) || 0,
-        siteName: String(tx.siteName || 'T-Connect Hotspot'),
-        vertical: String(tx.vertical || 'hotspot').toLowerCase(),
-        mac: 'WALLET',
-        timestamp: String(tx.completedAt || tx.createdAt || new Date().toISOString()),
-        status: 'SETTLED',
-        durationHours: 24
-      });
-    });
-
-    // 3. Redeemed 16-Digit OTT vouchers from storage
-    filteredVouchers.forEach((v) => {
-      if (rows.some((r) => r.reference.replace(/\D/g, '') === v.code.replace(/\D/g, '') && v.code.replace(/\D/g, '').length >= 8)) {
-        return;
-      }
-      rows.push({
-        id: `vch_${v.id}`,
-        channel: 'ott',
-        channelLabel: '16-Digit OTT',
-        reference: v.code,
-        customer: v.associatedDevices[0]?.hostname || 'OTT Subscriber',
-        phone: '—',
-        planName: v.planName,
-        amount: Number(v.price) || 0,
-        siteName: v.siteName || 'T-Connect Hotspot',
-        vertical: String(plans.find((p) => p.id === v.planId)?.vertical || 'hotspot'),
-        mac: v.associatedDevices[0]?.mac || 'UNBOUND',
-        timestamp: v.firstUsedAt || v.generatedAt,
-        status: v.status.toUpperCase(),
-        durationHours: Math.max(1, Math.round((v.durationSeconds || 86400) / 3600)),
-        voucherId: v.id
-      });
-    });
-
-    return rows
-      .filter((r) => selectedVertical === 'all' || r.vertical === selectedVertical)
-      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  }, [liveGuestEvents, transactions, filteredVouchers, plans, selectedVertical]);
+  // Single-source-of-truth settled ledger summary (table moved to Transaction Ledger tab)
+  const unifiedPaymentLedger = React.useMemo(
+    () =>
+      buildUnifiedSettlementLedger({
+        transactions,
+        guestEvents: liveGuestEvents,
+        vouchers,
+        plans,
+        selectedVertical
+      }),
+    [transactions, liveGuestEvents, vouchers, plans, selectedVertical]
+  );
 
   const billingChannelSummary = React.useMemo(() => {
-    const mpesaRows = unifiedPaymentLedger.filter((r) => r.channel === 'mpesa');
-    const ecocashRows = unifiedPaymentLedger.filter((r) => r.channel === 'ecocash');
-    const ottRows = unifiedPaymentLedger.filter((r) => r.channel === 'ott');
-    const mpesaRev = mpesaRows.reduce((s, r) => s + r.amount, 0);
-    const ecocashRev = ecocashRows.reduce((s, r) => s + r.amount, 0);
-    const ottRev = ottRows.reduce((s, r) => s + r.amount, 0);
+    const s = summarizeSettlementLedger(unifiedPaymentLedger);
     return {
-      totalMobileRevenue: mpesaRev + ecocashRev + ottRev,
-      totalCount: unifiedPaymentLedger.length,
-      mpesaRev,
-      mpesaCount: mpesaRows.length,
-      ecocashRev,
-      ecocashCount: ecocashRows.length,
-      ottRev,
-      ottCount: ottRows.length
+      totalMobileRevenue: s.totalRevenue,
+      totalCount: s.totalCount,
+      mpesaRev: s.mpesaRev,
+      mpesaCount: s.mpesaCount,
+      ecocashRev: s.ecocashRev,
+      ecocashCount: s.ecocashCount,
+      ottRev: s.ottRev,
+      ottCount: s.ottCount
     };
   }, [unifiedPaymentLedger]);
 
-  const displayedLedgerRows = React.useMemo(() => {
-    return unifiedPaymentLedger.filter((r) => {
-      const matchesChannel = ledgerChannelFilter === 'all' || r.channel === ledgerChannelFilter;
-      const q = voucherSearch.trim().toLowerCase();
-      const matchesSearch =
-        !q ||
-        r.reference.toLowerCase().includes(q) ||
-        r.customer.toLowerCase().includes(q) ||
-        r.phone.toLowerCase().includes(q) ||
-        r.planName.toLowerCase().includes(q) ||
-        r.siteName.toLowerCase().includes(q);
-      return matchesChannel && matchesSearch;
-    });
-  }, [unifiedPaymentLedger, ledgerChannelFilter, voucherSearch]);
+  const displayedLedgerRows = unifiedPaymentLedger;
 
   // 16-Digit OTT Voucher Live Inspector State
   const [ottPin, setOttPin] = useState('');
@@ -814,240 +696,29 @@ export const PlansVouchersView: React.FC<PlansVouchersViewProps> = ({
         </div>
       </div>
 
-      {/* Mobile Revenue KPI Strip (Mirrors Fleet Overview: Total Mobile Revenue, M-Pesa, EcoCash, 16-Digit OTT) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-[#0f1422] border border-emerald-500/30 rounded-xl p-4">
-          <div className="flex items-center justify-between text-emerald-300 text-[11px] font-mono uppercase">
-            <span>Mobile Revenue</span>
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+      {/* Finance Shortcut: Settled M-Pesa, EcoCash & 16-Digit OTT Ledger now lives in Transaction Ledger */}
+      <div className="bg-[#13151a] rounded-xl border border-[#242731] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="space-y-0.5">
+          <div className="text-sm font-semibold text-white">
+            M-Pesa, EcoCash &amp; 16-Digit OTT Voucher Ledger
           </div>
-          <div className="text-2xl font-black text-emerald-400 font-mono mt-1.5 tabular-nums">
-            {currency}{billingChannelSummary.totalMobileRevenue.toFixed(2)}
-          </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            {billingChannelSummary.totalCount} total paid settlements
-          </div>
+          <p className="text-xs text-slate-400">
+            Moved to <span className="text-white font-medium">Transaction Ledger</span> for Finance reconciliation &amp; one-click reference copy ·{' '}
+            <span className="font-mono text-emerald-500 font-semibold tabular-nums">
+              {currency}{billingChannelSummary.totalMobileRevenue.toFixed(2)}
+            </span>{' '}
+            across <span className="font-mono tabular-nums">{billingChannelSummary.totalCount}</span> verified settlements
+          </p>
         </div>
-
-        <div className="bg-[#0f1422] border border-red-500/30 rounded-xl p-4">
-          <div className="flex items-center justify-between text-red-300 text-[11px] font-mono uppercase">
-            <span>M-Pesa (62915)</span>
-            <Smartphone className="w-4 h-4 text-red-400" />
-          </div>
-          <div className="text-2xl font-black text-red-400 font-mono mt-1.5 tabular-nums">
-            {currency}{billingChannelSummary.mpesaRev.toFixed(2)}
-          </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            {billingChannelSummary.mpesaCount} M-Pesa settlements
-          </div>
-        </div>
-
-        <div className="bg-[#0f1422] border border-blue-500/30 rounded-xl p-4">
-          <div className="flex items-center justify-between text-blue-300 text-[11px] font-mono uppercase">
-            <span>EcoCash (63165430)</span>
-            <Smartphone className="w-4 h-4 text-blue-400" />
-          </div>
-          <div className="text-2xl font-black text-blue-400 font-mono mt-1.5 tabular-nums">
-            {currency}{billingChannelSummary.ecocashRev.toFixed(2)}
-          </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            {billingChannelSummary.ecocashCount} EcoCash settlements
-          </div>
-        </div>
-
-        <div className="bg-[#0f1422] border border-amber-500/30 rounded-xl p-4">
-          <div className="flex items-center justify-between text-amber-300 text-[11px] font-mono uppercase">
-            <span>16-Digit OTT Vouchers</span>
-            <Ticket className="w-4 h-4 text-amber-400" />
-          </div>
-          <div className="text-2xl font-black text-amber-400 font-mono mt-1.5 tabular-nums">
-            {currency}{billingChannelSummary.ottRev.toFixed(2)}
-          </div>
-          <div className="text-[11px] text-slate-400 font-mono mt-1">
-            {billingChannelSummary.ottCount} OTT PIN redemptions
-          </div>
-        </div>
-      </div>
-
-      {/* Unified Mobile Money (M-Pesa & EcoCash) & 16-Digit OTT Voucher Ledger Table */}
-      <div className="bg-[#0f1422] rounded-xl border border-[#232d42] p-5">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-4">
-          <div>
-            <h3 className="text-sm font-extrabold text-white">M-Pesa, EcoCash &amp; 16-Digit OTT Voucher Ledger</h3>
-            <p className="text-xs text-slate-400 font-mono">Live audit trail of M-Pesa, EcoCash, and official 16-digit OTT Voucher settlements across all Lesotho hotspots</p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center bg-[#161d31] border border-[#232d42] rounded-lg p-0.5 text-[11px] font-mono">
-              {([
-                { id: 'all', label: `All (${billingChannelSummary.totalCount})` },
-                { id: 'mpesa', label: `M-Pesa (${billingChannelSummary.mpesaCount})` },
-                { id: 'ecocash', label: `EcoCash (${billingChannelSummary.ecocashCount})` },
-                { id: 'ott', label: `OTT (${billingChannelSummary.ottCount})` }
-              ] as const).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setLedgerChannelFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded-md font-bold transition-colors cursor-pointer ${
-                    ledgerChannelFilter === tab.id
-                      ? 'bg-[#f05e17] text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-            <button
-              onClick={handleExportOttLedger}
-              className="px-3 py-1 bg-[#161d31] hover:bg-[#1e263b] text-slate-200 border border-[#232d42] rounded-lg text-xs font-mono flex items-center gap-1.5 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 text-slate-400" />
-              <span>Export CSV</span>
-            </button>
-            <div className="relative w-52">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={voucherSearch}
-                onChange={(e) => setVoucherSearch(e.target.value)}
-                placeholder="Search phone, PIN, ref..."
-                className="w-full pl-8 pr-3 py-1 text-xs bg-[#161d31] border border-[#232d42] rounded-lg text-white font-mono focus:outline-none focus:border-[#f05e17]"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto max-h-[420px] overflow-y-auto">
-          <table className="w-full text-left text-xs font-mono">
-            <thead className="sticky top-0 bg-[#0f1422] z-10">
-              <tr className="text-slate-500 uppercase tracking-wider text-[10px] border-b border-[#232d42] pb-2">
-                <th className="py-2.5">CHANNEL</th>
-                <th className="py-2.5">REFERENCE / OTT PIN</th>
-                <th className="py-2.5">SUBSCRIBER &amp; SITE</th>
-                <th className="py-2.5">PLAN ENTITLEMENT</th>
-                <th className="py-2.5">AMOUNT</th>
-                <th className="py-2.5">STATUS</th>
-                <th className="py-2.5 text-right">ACTION</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#1b233a] text-slate-300">
-              {displayedLedgerRows.length > 0 ? (
-                displayedLedgerRows.map((row) => (
-                  <tr key={row.id} className="hover:bg-[#121829]/70">
-                    <td className="py-3">
-                      <span
-                        className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${
-                          row.channel === 'mpesa'
-                            ? 'bg-red-500/15 text-red-300 border-red-500/40'
-                            : row.channel === 'ecocash'
-                              ? 'bg-blue-500/15 text-blue-300 border-blue-500/40'
-                              : 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                        }`}
-                      >
-                        {row.channelLabel}
-                      </span>
-                    </td>
-                    <td className="py-3 font-bold text-white tracking-wider">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate max-w-[180px]" title={row.reference}>{row.reference}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void copyToClipboard(row.reference);
-                            setCopiedVoucherId(row.id);
-                            setTimeout(() => setCopiedVoucherId(null), 1800);
-                          }}
-                          className="p-1 text-slate-400 hover:text-white rounded hover:bg-[#1e263b] transition-colors cursor-pointer"
-                          title="Copy Reference / PIN"
-                        >
-                          {copiedVoucherId === row.id ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                        </button>
-                      </div>
-                      <div className="text-[10px] text-slate-500">{row.timestamp.replace('T', ' ').slice(0, 19)}</div>
-                    </td>
-                    <td className="py-3">
-                      <div className="text-slate-200 font-bold">{row.customer}</div>
-                      <div className="text-[10px] text-slate-400">
-                        {row.phone} &middot; {row.siteName}
-                      </div>
-                    </td>
-                    <td className="py-3">
-                      <div>{row.planName}</div>
-                      <div className="text-[10px] text-slate-500">{row.durationHours}h Validity &middot; Unlimited Devices</div>
-                    </td>
-                    <td className="py-3 text-emerald-400 font-bold tabular-nums">
-                      {currency}{row.amount.toFixed(2)}
-                    </td>
-                    <td className="py-3">
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                        {row.status}
-                      </span>
-                    </td>
-                    <td className="py-3 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        {row.channel === 'ott' && (
-                          <button
-                            type="button"
-                            onClick={() => setOttPin(row.reference.replace(/\D/g, ''))}
-                            className="px-2 py-1 bg-[#161d31] hover:bg-[#202942] border border-[#232d42] rounded text-[11px] text-emerald-400 hover:text-white cursor-pointer"
-                          >
-                            Inspect PIN
-                          </button>
-                        )}
-                        {row.voucherId && (
-                          confirmDeleteVoucherId === row.voucherId ? (
-                            <div className="flex items-center gap-1 bg-rose-950/80 border border-rose-500/50 rounded px-1.5 py-0.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  storage.deleteVoucher(row.voucherId!);
-                                  setConfirmDeleteVoucherId(null);
-                                }}
-                                className="text-[10px] font-bold text-rose-300 hover:text-white cursor-pointer"
-                              >
-                                Confirm
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteVoucherId(null)}
-                                className="text-[10px] text-slate-400 hover:text-white ml-1 cursor-pointer"
-                              >
-                                ✕
-                              </button>
-                            </div>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteVoucherId(row.voucherId!)}
-                              className="p-1 text-rose-400 hover:text-white hover:bg-rose-500/20 rounded transition-colors cursor-pointer"
-                              title="Delete Voucher Record"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={7} className="py-8 text-center text-slate-500">
-                    <div className="max-w-sm mx-auto space-y-2">
-                      <Ticket className="w-6 h-6 mx-auto text-slate-600" />
-                      <p className="text-slate-400 font-medium">No M-Pesa, EcoCash or OTT Payments Recorded Yet</p>
-                      <p className="text-[11px] text-slate-500">
-                        Live M-Pesa, EcoCash, and 16-digit OTT Voucher settlements will appear here automatically in real time.
-                      </p>
-                    </div>
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        {onOpenTransactionLedger && (
+          <button
+            type="button"
+            onClick={onOpenTransactionLedger}
+            className="px-3.5 py-2 bg-[#f05e17] hover:bg-[#d95110] text-white text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Open Transaction Ledger →
+          </button>
+        )}
       </div>
 
       {/* Create / Edit Plan Modal */}

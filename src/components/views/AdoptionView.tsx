@@ -700,6 +700,17 @@ export const AdoptionView: React.FC<AdoptionViewProps> = ({
     const matchedGroup = tenantGroups.find((g) => g.id === newTenantGroupId || g.name.toLowerCase() === newPartnerName.trim().toLowerCase());
     const partnerTag = matchedGroup?.tag || `client:${newPartnerName.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
 
+    const resolveMikroTikBoardName = (modelLabel: string): string => {
+      const m = modelLabel.toLowerCase();
+      if (m.includes('ax³') || m.includes('ax3')) return 'hAP ax3';
+      if (m.includes('ax²') || m.includes('ax2')) return 'hAP ax2';
+      if (m.includes('cap ax')) return 'cAP ax';
+      if (m.includes('basebox')) return 'BaseBox 5';
+      if (m.includes('ccr2216')) return 'CCR2216';
+      if (m.includes('rb4011')) return 'RB4011';
+      return 'RouterBOARD';
+    };
+
     if (editingRouter) {
       storage.updateRouter(editingRouter.id, {
         name: newName.trim(),
@@ -715,7 +726,7 @@ export const AdoptionView: React.FC<AdoptionViewProps> = ({
         modeOverride: true,
         tags: [partnerTag, `scope:${newVertical}`, `district:${newDistrict.toLowerCase()}`],
         model: newModel,
-        boardName: newModel.includes('ax3') ? 'hAP ax3' : 'RouterBOARD',
+        boardName: resolveMikroTikBoardName(newModel),
         rosVersion: newRosVersion,
         macAddress: newMacAddress.trim().toUpperCase(),
         firmware: newRosVersion === 'v7' ? '7.15.2' : '6.49.10'
@@ -753,7 +764,7 @@ export const AdoptionView: React.FC<AdoptionViewProps> = ({
       modeOverride: true,
       tags: [partnerTag, `scope:${newVertical}`, `district:${newDistrict.toLowerCase()}`],
       model: newModel,
-      boardName: newModel.includes('ax3') ? 'hAP ax3' : 'RouterBOARD',
+      boardName: resolveMikroTikBoardName(newModel),
       rosVersion: newRosVersion,
       macAddress: newMacAddress.trim().toUpperCase(),
       wireguardIp: `10.99.${Math.floor(1 + Math.random() * 5)}.${Math.floor(20 + Math.random() * 200)}`,
@@ -2258,10 +2269,10 @@ export const AdoptionView: React.FC<AdoptionViewProps> = ({
                     onChange={(e) => setNewModel(e.target.value)}
                     className="w-full px-3 py-2 bg-[#161d31] border border-[#232d42] rounded-lg text-white focus:outline-none focus:border-[#f05e17]"
                   >
-                    <option value="MikroTik hAP ax³ (v7)">hAP ax³ (Wi-Fi 6)</option>
+                    <option value="MikroTik hAP ax³ (v7)">hAP ax³ (Wi-Fi 6 · Level 6 Unlimited)</option>
+                    <option value="MikroTik hAP ax² (v7)">hAP ax² (Wi-Fi 6 · Level 4 · 200 Users)</option>
                     <option value="MikroTik cAP ax (v7)">cAP ax (Ceiling AP)</option>
                     <option value="MikroTik BaseBox 5 (v7)">BaseBox 5 (Outdoor Mesh)</option>
-                    <option value="Teltonika RUTX50 (5G+Sat)">Teltonika RUTX50 (Bus)</option>
                     <option value="MikroTik CCR2216 (10G SFP+)">CCR2216 (Stadium Core)</option>
                     <option value="MikroTik RB4011 (v6 Legacy)">RB4011 (RouterOS v6)</option>
                   </select>

@@ -1,26 +1,35 @@
-import React, { useState, useEffect } from 'react';
-import { 
-  FileText, 
-  Search, 
-  Download, 
-  CheckCircle2, 
-  XCircle, 
+import React, { useState, useEffect, useMemo } from 'react';
+import {
+  FileText,
+  Search,
+  Download,
+  CheckCircle2,
+  XCircle,
   ShieldCheck,
   RotateCcw,
   Bug,
   Copy,
   Check,
   Ticket,
-  Trash2
+  Trash2,
+  Smartphone,
+  Landmark
 } from 'lucide-react';
-import { PaymentTransaction, VerticalType } from '../../types';
+import { HotspotPlan, PaymentTransaction, VerticalType, Voucher } from '../../types';
 import { ExportService } from '../../services/exportService';
 import { storage } from '../../services/storage';
 import { ProviderLogo } from '../common/BrandLogos';
 import { copyToClipboard } from '../../utils/clipboard';
+import {
+  buildUnifiedSettlementLedger,
+  summarizeSettlementLedger,
+  SettlementChannel
+} from '../../utils/settlementLedger';
 
 interface TransactionsViewProps {
   transactions: PaymentTransaction[];
+  vouchers?: Voucher[];
+  plans?: HotspotPlan[];
   onRecheckStatus: (txId: string) => { success: boolean; reconciled?: boolean; status?: string; message?: string };
   selectedVertical: VerticalType | 'all';
   currency: string;
@@ -106,10 +115,23 @@ const buildGuaranteedDebugLogs = (tx: PaymentTransaction) => {
 
 export const TransactionsView: React.FC<TransactionsViewProps> = ({
   transactions,
+  vouchers = [],
+  plans = [],
   onRecheckStatus,
   selectedVertical,
-  currency,
+  currency
 }) => {
+  // Primary view toggle: Settled Finance Ledger (default) vs Raw Gateway Attempts Inspector
+  const [ledgerMode, setLedgerMode] = useState<'settled' | 'inspector'>('settled');
+
+  // Settled Ledger State (Finance Reconciliation)
+  const [liveGuestEvents, setLiveGuestEvents] = useState<any[]>([]);
+  const [settledChannelFilter, setSettledChannelFilter] = useState<'all' | SettlementChannel>('all');
+  const [settledSearch, setSettledSearch] = useState('');
+  const [copiedRefId, setCopiedRefId] = useState<string | null>(null);
+  const [confirmDeleteVoucherId, setConfirmDeleteVoucherId] = useState<string | null>(null);
+
+  // Raw Inspector State (Technical Debugging)
   const [searchQuery, setSearchQuery] = useState('');
   const [providerFilter, setProviderFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -120,6 +142,27 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
   const [confirmDeleteTxId, setConfirmDeleteTxId] = useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
+  // Sync live guest-connect paid records from server every 5s
+  useEffect(() => {
+    let active = true;
+    const loadLiveEvents = () => {
+      fetch('/api/portal/guest-connect')
+        .then((r) => r.json())
+        .then((d) => {
+          if (active && d && d.success && Array.isArray(d.records)) {
+            setLiveGuestEvents(d.records);
+          }
+        })
+        .catch(() => {});
+    };
+    loadLiveEvents();
+    const timer = setInterval(loadLiveEvents, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, []);
+
   useEffect(() => {
     if (transactions.length === 0) {
       setSelectedTx(null);
@@ -129,7 +172,9 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
       setSelectedTx(transactions[0]);
       return;
     }
-    const updated = transactions.find((t) => t.id === selectedTx.id || t.transactionRef === selectedTx.transactionRef);
+    const updated = transactions.find(
+      (t) => t.id === selectedTx.id || t.transactionRef === selectedTx.transactionRef
+    );
     if (updated) {
       setSelectedTx(updated);
     } else {
@@ -137,21 +182,99 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
     }
   }, [transactions]);
 
-  const filteredTransactions = transactions.filter((t) => {
-    const matchesVertical = selectedVertical === 'all' || t.vertical === selectedVertical;
-    const matchesProvider = providerFilter === 'all' || t.provider === providerFilter;
-    const matchesStatus = statusFilter === 'all' || t.status === statusFilter;
-    const pinStr = resolveTransactionOttPin(t) || '';
-    const matchesSearch = searchQuery === '' ||
-      t.transactionRef.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.phoneNumber?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.customerName?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.voucherCodeIssued?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      pinStr.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      t.siteName.toLowerCase().includes(searchQuery.toLowerCase());
+  // Single-source-of-truth unified settled ledger (matches Fleet Overview to the cent)
+  const unifiedSettledRows = useMemo(
+    () =>
+      buildUnifiedSettlementLedger({
+        transactions,
+        guestEvents: liveGuestEvents,
+        vouchers,
+        plans,
+        selectedVertical
+      }),
+    [transactions, liveGuestEvents, vouchers, plans, selectedVertical]
+  );
 
-    return matchesVertical && matchesProvider && matchesStatus && matchesSearch;
-  });
+  const settledSummary = useMemo(
+    () => summarizeSettlementLedger(unifiedSettledRows),
+    [unifiedSettledRows]
+  );
+
+  const displayedSettledRows = useMemo(() => {
+    const q = settledSearch.trim().toLowerCase();
+    return unifiedSettledRows.filter((row) => {
+      const matchesChannel = settledChannelFilter === 'all' || row.channel === settledChannelFilter;
+      const matchesSearch =
+        !q ||
+        row.reference.toLowerCase().includes(q) ||
+        (row.ottPin || '').toLowerCase().includes(q) ||
+        row.customer.toLowerCase().includes(q) ||
+        row.phone.toLowerCase().includes(q) ||
+        row.planName.toLowerCase().includes(q) ||
+        row.siteName.toLowerCase().includes(q);
+      return matchesChannel && matchesSearch;
+    });
+  }, [unifiedSettledRows, settledChannelFilter, settledSearch]);
+
+  const filteredTransactions = useMemo(() => {
+    return transactions.filter((t) => {
+      const matchesVertical =
+        selectedVertical === 'all' ||
+        t.vertical === selectedVertical ||
+        ((selectedVertical === 'village' || selectedVertical === 'community') &&
+          (t.vertical === 'village' || t.vertical === 'community'));
+      const matchesProvider = providerFilter === 'all' || t.provider === providerFilter;
+      const matchesStatus = statusFilter === 'all' || t.status === statusFilter;
+      const pinStr = resolveTransactionOttPin(t) || '';
+      const q = searchQuery.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        t.transactionRef.toLowerCase().includes(q) ||
+        (t.phoneNumber || '').toLowerCase().includes(q) ||
+        (t.customerName || '').toLowerCase().includes(q) ||
+        (t.voucherCodeIssued || '').toLowerCase().includes(q) ||
+        pinStr.toLowerCase().includes(q) ||
+        t.siteName.toLowerCase().includes(q);
+      return matchesVertical && matchesProvider && matchesStatus && matchesSearch;
+    });
+  }, [transactions, selectedVertical, providerFilter, statusFilter, searchQuery]);
+
+  const handleExportSettledCsv = () => {
+    const headers = [
+      'Channel',
+      'Reference / OTT PIN',
+      'Subscriber',
+      'Phone',
+      'Site',
+      'Plan',
+      'Amount',
+      'Status',
+      'Timestamp'
+    ];
+    const csvRows = [
+      headers.join(','),
+      ...displayedSettledRows.map((r) =>
+        [
+          `"${r.channelLabel.replace(/"/g, '""')}"`,
+          `"${r.reference.replace(/"/g, '""')}"`,
+          `"${r.customer.replace(/"/g, '""')}"`,
+          `"${r.phone.replace(/"/g, '""')}"`,
+          `"${r.siteName.replace(/"/g, '""')}"`,
+          `"${r.planName.replace(/"/g, '""')}"`,
+          `"${currency}${r.amount.toFixed(2)}"`,
+          `"${r.status}"`,
+          `"${r.timestamp}"`
+        ].join(',')
+      )
+    ];
+    const blob = new Blob([csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tconnect_settled_ledger_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleRecheck = (txId: string) => {
     setIsRechecking(true);
@@ -160,9 +283,15 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
       const res = onRecheckStatus(txId);
       setIsRechecking(false);
       setRecheckMessage(res.message || 'Status verified');
-      const updated = transactions.find(t => t.id === txId);
+      const updated = transactions.find((t) => t.id === txId);
       if (updated) setSelectedTx(updated);
     }, 700);
+  };
+
+  const handleCopyText = (val: string, id: string) => {
+    void copyToClipboard(val);
+    setCopiedRefId(id);
+    setTimeout(() => setCopiedRefId(null), 1800);
   };
 
   const handleCopyPin = (pin: string, id: string) => {
@@ -174,236 +303,361 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Header & Finance/Tech Mode Toggle */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-semibold text-white tracking-tight">Transaction Ledger</h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Verified payment reconciliation, 16-digit OTT Voucher PINs, and raw gateway payload inspection
+            Verified M-Pesa, EcoCash, Khetsi Pay, and 16-digit OTT Voucher settlements with instant reference copy
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {transactions.length > 0 && (
-            confirmClearAll ? (
-              <div className="flex items-center gap-1.5 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5 text-xs">
-                <span className="text-rose-300 font-medium">Clear all {transactions.length}?</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    storage.clearTransactions();
-                    setSelectedTx(null);
-                    setConfirmClearAll(false);
-                  }}
-                  className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white font-medium rounded cursor-pointer"
-                >
-                  Confirm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearAll(false)}
-                  className="px-2 py-0.5 bg-[#1a1d24] text-slate-300 rounded cursor-pointer"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmClearAll(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-rose-500/10 border border-[#242731] hover:border-rose-500/30 text-xs font-medium text-slate-300 hover:text-rose-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Clear Ledger</span>
-              </button>
-            )
-          )}
-          <button
-            type="button"
-            onClick={() => ExportService.exportTransactionsToCsv(transactions)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-xs font-medium text-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5 text-slate-400" />
-            <span>Export CSV</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Filter Strip */}
-      <div className="bg-[#13151a] p-3.5 rounded-xl border border-[#242731] flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[280px]">
-          <div className="relative flex-1 min-w-[200px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search reference, 16-digit OTT PIN, phone, site..."
-              className="w-full pl-9 pr-3 py-1.5 bg-[#1a1d24] border border-[#242731] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-[#f05e17]"
-            />
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Primary Mode Switcher: Settled Finance Ledger vs Raw Gateway Inspector */}
+          <div className="inline-flex items-center bg-[#13151a] border border-[#242731] rounded-xl p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => setLedgerMode('settled')}
+              className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                ledgerMode === 'settled'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Settled Payments ({settledSummary.totalCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setLedgerMode('inspector')}
+              className={`px-3 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                ledgerMode === 'inspector'
+                  ? 'bg-[#f05e17] text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              All Gateway Attempts ({transactions.length})
+            </button>
           </div>
 
-          <select
-            value={providerFilter}
-            onChange={(e) => setProviderFilter(e.target.value)}
-            className="px-3 py-1.5 bg-[#1a1d24] border border-[#242731] rounded-lg text-white focus:outline-none focus:border-[#f05e17] cursor-pointer"
-          >
-            <option value="all">All Gateways</option>
-            <option value="paylesotho">PayLesotho (M-Pesa / EcoCash / Card)</option>
-            <option value="khetsi">Khetsi Pay (PostBank)</option>
-            <option value="ottvoucher">OTT Voucher (16-Digit PIN)</option>
-          </select>
-
-          <select
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="px-3 py-1.5 bg-[#1a1d24] border border-[#242731] rounded-lg text-white focus:outline-none focus:border-[#f05e17] cursor-pointer"
-          >
-            <option value="all">All Statuses</option>
-            <option value="completed">Completed</option>
-            <option value="pending">Pending</option>
-            <option value="failed">Failed / Timeout</option>
-          </select>
+          {ledgerMode === 'settled' ? (
+            <button
+              type="button"
+              onClick={handleExportSettledCsv}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-xs font-medium text-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-slate-400" />
+              <span>Export Settled CSV</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-2">
+              {transactions.length > 0 &&
+                (confirmClearAll ? (
+                  <div className="flex items-center gap-1.5 bg-rose-500/10 border border-rose-500/30 rounded-lg px-2.5 py-1.5 text-xs">
+                    <span className="text-rose-300 font-medium">Clear all {transactions.length}?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        storage.clearTransactions();
+                        setSelectedTx(null);
+                        setConfirmClearAll(false);
+                      }}
+                      className="px-2 py-0.5 bg-rose-600 hover:bg-rose-500 text-white font-medium rounded cursor-pointer"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearAll(false)}
+                      className="px-2 py-0.5 bg-[#1a1d24] text-slate-300 rounded cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(true)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-rose-500/10 border border-[#242731] hover:border-rose-500/30 text-xs font-medium text-slate-300 hover:text-rose-300 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Clear Attempts</span>
+                  </button>
+                ))}
+              <button
+                type="button"
+                onClick={() => ExportService.exportTransactionsToCsv(transactions)}
+                className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-xs font-medium text-slate-200 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-slate-400" />
+                <span>Export All CSV</span>
+              </button>
+            </div>
+          )}
         </div>
-
-        <span className="text-slate-400 font-medium tabular-nums">
-          {filteredTransactions.length} {filteredTransactions.length === 1 ? 'entry' : 'entries'}
-        </span>
       </div>
 
-      {/* Main Split View: Transaction Table & Inspector */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Table Column */}
-        <div className="lg:col-span-2 bg-[#13151a] rounded-xl border border-[#242731] overflow-hidden flex flex-col">
-          <div className="overflow-x-auto max-h-[580px]">
+      {/* Unified Revenue Reconciliation KPI Strip (Always Matches Fleet Overview To The Cent) */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>Mobile Revenue</span>
+            <ShieldCheck className="w-4 h-4 text-emerald-500" />
+          </div>
+          <div className="text-2xl font-semibold text-emerald-500 font-mono mt-2 tabular-nums tracking-tight">
+            {currency}{settledSummary.totalRevenue.toFixed(2)}
+          </div>
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+            {settledSummary.totalCount} verified {settledSummary.totalCount === 1 ? 'settlement' : 'settlements'}
+          </div>
+        </div>
+
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>M-Pesa (62915)</span>
+            <Smartphone className="w-4 h-4 text-rose-400" />
+          </div>
+          <div className="text-2xl font-semibold text-white font-mono mt-2 tabular-nums tracking-tight">
+            {currency}{settledSummary.mpesaRev.toFixed(2)}
+          </div>
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+            {settledSummary.mpesaCount} M-Pesa {settledSummary.mpesaCount === 1 ? 'settlement' : 'settlements'}
+          </div>
+        </div>
+
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>EcoCash (63165430)</span>
+            <Smartphone className="w-4 h-4 text-sky-400" />
+          </div>
+          <div className="text-2xl font-semibold text-white font-mono mt-2 tabular-nums tracking-tight">
+            {currency}{settledSummary.ecocashRev.toFixed(2)}
+          </div>
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+            {settledSummary.ecocashCount} EcoCash {settledSummary.ecocashCount === 1 ? 'settlement' : 'settlements'}
+          </div>
+        </div>
+
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>Khetsi Pay</span>
+            <Landmark className="w-4 h-4 text-indigo-400" />
+          </div>
+          <div className="text-2xl font-semibold text-white font-mono mt-2 tabular-nums tracking-tight">
+            {currency}{settledSummary.khetsiRev.toFixed(2)}
+          </div>
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+            {settledSummary.khetsiCount} PostBank {settledSummary.khetsiCount === 1 ? 'settlement' : 'settlements'}
+          </div>
+        </div>
+
+        <div className="bg-[#13151a] border border-[#242731] rounded-xl p-4 col-span-2 lg:col-span-1">
+          <div className="flex items-center justify-between text-slate-400 text-xs font-medium">
+            <span>16-Digit OTT</span>
+            <Ticket className="w-4 h-4 text-amber-400" />
+          </div>
+          <div className="text-2xl font-semibold text-white font-mono mt-2 tabular-nums tracking-tight">
+            {currency}{settledSummary.ottRev.toFixed(2)}
+          </div>
+          <div className="text-xs text-slate-400 mt-1 tabular-nums">
+            {settledSummary.ottCount} OTT {settledSummary.ottCount === 1 ? 'redemption' : 'redemptions'}
+          </div>
+        </div>
+      </div>
+
+      {ledgerMode === 'settled' ? (
+        /* ================================================================= */
+        /* PRIMARY FINANCE VIEW: M-Pesa, EcoCash, Khetsi & 16-Digit OTT      */
+        /* ================================================================= */
+        <div className="bg-[#13151a] rounded-xl border border-[#242731] overflow-hidden">
+          <div className="p-4 border-b border-[#242731] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-white">
+                M-Pesa, EcoCash &amp; 16-Digit OTT Voucher Ledger
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Verified paid settlements only — copy any reference to reconcile against PayLesotho, M-Pesa, EcoCash, or PostBank statements
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center bg-[#1a1d24] border border-[#242731] rounded-lg p-0.5 text-xs">
+                {(
+                  [
+                    { id: 'all', label: `All (${settledSummary.totalCount})` },
+                    { id: 'mpesa', label: `M-Pesa (${settledSummary.mpesaCount})` },
+                    { id: 'ecocash', label: `EcoCash (${settledSummary.ecocashCount})` },
+                    ...(settledSummary.khetsiCount > 0
+                      ? [{ id: 'khetsi' as const, label: `Khetsi (${settledSummary.khetsiCount})` }]
+                      : []),
+                    { id: 'ott', label: `OTT (${settledSummary.ottCount})` }
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSettledChannelFilter(tab.id)}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      settledChannelFilter === tab.id
+                        ? 'bg-[#f05e17] text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-56">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={settledSearch}
+                  onChange={(e) => setSettledSearch(e.target.value)}
+                  placeholder="Search reference, phone, site..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#1a1d24] border border-[#242731] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-[#f05e17]"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto max-h-[540px] overflow-y-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead className="sticky top-0 bg-[#1a1d24] z-10">
                 <tr className="text-slate-400 text-[11px] font-medium border-b border-[#242731]">
-                  <th className="py-2.5 px-3.5">Provider</th>
-                  <th className="py-2.5 px-3.5">Reference</th>
-                  <th className="py-2.5 px-3.5">Amount</th>
-                  <th className="py-2.5 px-3.5">Voucher PIN</th>
-                  <th className="py-2.5 px-3.5">Time</th>
-                  <th className="py-2.5 px-3.5 text-right">Status</th>
+                  <th className="py-2.5 px-4">Channel</th>
+                  <th className="py-2.5 px-4">Reference / OTT PIN</th>
+                  <th className="py-2.5 px-4">Subscriber &amp; Site</th>
+                  <th className="py-2.5 px-4">Plan Entitlement</th>
+                  <th className="py-2.5 px-4 text-right">Amount</th>
+                  <th className="py-2.5 px-4">Status</th>
+                  <th className="py-2.5 px-4 text-right">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#242731] text-slate-300">
-                {filteredTransactions.length > 0 ? (
-                  filteredTransactions.map((tx) => {
-                    const isSelected = selectedTx?.id === tx.id;
-                    const isSuccess = tx.status === 'completed';
-                    const resolvedPin = resolveTransactionOttPin(tx);
-                    const formattedPin = format16DigitPin(resolvedPin || undefined);
-                    return (
-                      <tr
-                        key={tx.id}
-                        onClick={() => setSelectedTx(tx)}
-                        className={`cursor-pointer transition-colors ${
-                          isSelected ? 'bg-[#1a1d24]' : 'hover:bg-[#1a1d24]/60'
-                        }`}
-                      >
-                        <td className="py-3 px-3.5">
-                          <div className="flex items-center gap-2">
-                            <div className="w-11 h-6 rounded bg-[#1a1d24] p-0.5 border border-[#242731] shrink-0 flex items-center justify-center overflow-hidden">
-                              <ProviderLogo provider={tx.provider} className="w-full h-full" />
-                            </div>
-                            <div>
-                              <span className="font-medium text-white capitalize text-xs block">{tx.provider}</span>
-                              {tx.channel && (
-                                <span className="text-[11px] text-slate-400 capitalize">{tx.channel}</span>
-                              )}
-                            </div>
-                          </div>
-                        </td>
-                        <td className="py-3 px-3.5 font-mono font-medium text-white">
-                          {tx.transactionRef}
-                        </td>
-                        <td className="py-3 px-3.5 font-mono text-emerald-500 font-semibold tabular-nums">
-                          {currency}{tx.amount.toFixed(2)}
-                        </td>
-                        <td className="py-3 px-3.5 font-mono">
-                          {formattedPin ? (
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-slate-200 font-medium text-[11px]">
-                                {formattedPin}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleCopyPin(resolvedPin!, tx.id);
-                                }}
-                                className="p-1 rounded bg-[#1a1d24] hover:bg-[#232732] text-slate-400 hover:text-white border border-[#242731] cursor-pointer"
-                                title="Copy 16-digit OTT Voucher PIN"
-                              >
-                                {copiedPinId === tx.id ? (
-                                  <Check className="w-3 h-3 text-emerald-500" />
-                                ) : (
-                                  <Copy className="w-3 h-3" />
-                                )}
-                              </button>
-                            </div>
-                          ) : (
-                            <span className="text-slate-400">{tx.voucherCodeIssued || '—'}</span>
+                {displayedSettledRows.length > 0 ? (
+                  displayedSettledRows.map((row) => (
+                    <tr key={row.id} className="hover:bg-[#1a1d24]/60 transition-colors">
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span
+                          className={`text-xs font-medium ${
+                            row.channel === 'mpesa'
+                              ? 'text-rose-400'
+                              : row.channel === 'ecocash'
+                                ? 'text-sky-400'
+                                : row.channel === 'khetsi'
+                                  ? 'text-indigo-400'
+                                  : 'text-amber-400'
+                          }`}
+                        >
+                          {row.channelLabel}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-mono">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-white truncate max-w-[200px]" title={row.reference}>
+                            {row.reference}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyText(row.reference, row.id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-[11px] text-slate-300 hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                            title="Copy Reference for reconciliation"
+                          >
+                            {copiedRefId === row.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-500" />
+                                <span className="text-emerald-400">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                          {row.timestamp.replace('T', ' ').slice(0, 19)}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="text-white font-medium">{row.customer}</div>
+                        <div className="text-[11px] text-slate-400 font-mono">
+                          {row.phone} · {row.siteName}
+                        </div>
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="text-slate-200">{row.planName}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {row.durationHours}h validity · Unlimited devices
+                        </div>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-semibold text-emerald-500 tabular-nums whitespace-nowrap">
+                        {currency}{row.amount.toFixed(2)}
+                      </td>
+                      <td className="py-3 px-4 whitespace-nowrap">
+                        <span className="text-xs font-medium text-emerald-500">
+                          Settled
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {row.sourceTxId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const match = transactions.find((t) => t.id === row.sourceTxId);
+                                if (match) setSelectedTx(match);
+                                setLedgerMode('inspector');
+                              }}
+                              className="px-2.5 py-1 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] rounded-md text-[11px] text-slate-300 hover:text-white transition-colors cursor-pointer"
+                            >
+                              Inspect Payload
+                            </button>
                           )}
-                        </td>
-                        <td className="py-3 px-3.5 font-mono text-slate-400 text-[11px] tabular-nums">
-                          {tx.createdAt ? tx.createdAt.replace('T', ' ').slice(11, 19) : '—'}
-                        </td>
-                        <td className="py-3 px-3.5 text-right">
-                          <div className="flex items-center justify-end gap-2" onClick={(e) => e.stopPropagation()}>
-                            <span className={`text-xs font-medium capitalize ${
-                              isSuccess
-                                ? 'text-emerald-500'
-                                : tx.status === 'pending'
-                                  ? 'text-amber-400'
-                                  : 'text-rose-400'
-                            }`}>
-                              {tx.status}
-                            </span>
-                            {confirmDeleteTxId === tx.id ? (
-                              <div className="flex items-center gap-1 bg-rose-500/10 border border-rose-500/30 rounded px-1.5 py-0.5">
+                          {row.voucherId &&
+                            (confirmDeleteVoucherId === row.voucherId ? (
+                              <div className="inline-flex items-center gap-1 bg-rose-500/10 border border-rose-500/30 rounded px-2 py-0.5 text-[11px]">
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    storage.deleteTransaction(tx.id);
-                                    setConfirmDeleteTxId(null);
+                                    storage.deleteVoucher(row.voucherId!);
+                                    setConfirmDeleteVoucherId(null);
                                   }}
-                                  className="text-[11px] font-medium text-rose-300 hover:text-white cursor-pointer"
+                                  className="text-rose-300 hover:text-white font-medium cursor-pointer"
                                 >
                                   Delete
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmDeleteTxId(null)}
-                                  className="text-[11px] text-slate-400 hover:text-white ml-1 cursor-pointer"
+                                  onClick={() => setConfirmDeleteVoucherId(null)}
+                                  className="text-slate-400 hover:text-white ml-1 cursor-pointer"
                                 >
-                                  ✕
+                                  Cancel
                                 </button>
                               </div>
                             ) : (
                               <button
                                 type="button"
-                                onClick={() => setConfirmDeleteTxId(tx.id)}
-                                className="p-1 text-slate-500 hover:text-rose-400 rounded cursor-pointer"
-                                title="Delete Transaction"
+                                onClick={() => setConfirmDeleteVoucherId(row.voucherId!)}
+                                className="p-1 text-slate-500 hover:text-rose-400 rounded transition-colors cursor-pointer"
+                                title="Delete voucher record"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
+                            ))}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
                 ) : (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-400">
-                      <div className="max-w-sm mx-auto space-y-2">
-                        <FileText className="w-6 h-6 mx-auto text-slate-500" />
-                        <p className="text-slate-300 font-medium">No transactions recorded</p>
-                        <p className="text-xs text-slate-400">
-                          When subscribers pay via PayLesotho, Khetsi Pay, or redeem a 16-digit OTT Voucher PIN, full transaction records appear here.
+                    <td colSpan={7} className="py-10 text-center text-slate-400">
+                      <div className="max-w-sm mx-auto space-y-1.5">
+                        <ShieldCheck className="w-6 h-6 mx-auto text-slate-500" />
+                        <p className="font-medium text-slate-300">No verified settlements match this filter</p>
+                        <p className="text-xs text-slate-500">
+                          Confirmed M-Pesa, EcoCash, Khetsi Pay, and 16-digit OTT Voucher payments appear here automatically.
                         </p>
                       </div>
                     </td>
@@ -413,152 +667,381 @@ export const TransactionsView: React.FC<TransactionsViewProps> = ({
             </table>
           </div>
         </div>
+      ) : (
+        /* ================================================================= */
+        /* TECHNICAL VIEW: ALL GATEWAY ATTEMPTS & RAW JSON PAYLOAD INSPECTOR */
+        /* ================================================================= */
+        <>
+          {/* Filter Strip */}
+          <div className="bg-[#13151a] p-3.5 rounded-xl border border-[#242731] flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[280px]">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search reference, 16-digit OTT PIN, phone, site..."
+                  className="w-full pl-9 pr-3 py-1.5 bg-[#1a1d24] border border-[#242731] rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-[#f05e17]"
+                />
+              </div>
 
-        {/* Transaction Inspector Column */}
-        <div className="bg-[#13151a] rounded-xl border border-[#242731] p-5 space-y-4 flex flex-col justify-between">
-          {selectedTx ? (() => {
-            const resolvedPin = resolveTransactionOttPin(selectedTx);
-            const formattedPin = format16DigitPin(resolvedPin || undefined);
-            const debugData = buildGuaranteedDebugLogs(selectedTx);
-            const cleanCustomerPhone =
-              selectedTx.phoneNumber && !selectedTx.phoneNumber.startsWith('PIN:')
-                ? selectedTx.phoneNumber
-                : selectedTx.customerName || '+266 Subscriber';
+              <select
+                value={providerFilter}
+                onChange={(e) => setProviderFilter(e.target.value)}
+                className="px-3 py-1.5 bg-[#1a1d24] border border-[#242731] rounded-lg text-white focus:outline-none focus:border-[#f05e17] cursor-pointer"
+              >
+                <option value="all">All Gateways</option>
+                <option value="paylesotho">PayLesotho (M-Pesa / EcoCash / Card)</option>
+                <option value="khetsi">Khetsi Pay (PostBank)</option>
+                <option value="ottvoucher">OTT Voucher (16-Digit PIN)</option>
+              </select>
 
-            return (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-[#242731]">
-                  <div className="flex items-center gap-2">
-                    <Bug className="w-4 h-4 text-[#f05e17]" />
-                    <h3 className="text-sm font-semibold text-white">
-                      Transaction Inspector
-                    </h3>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleRecheck(selectedTx.id)}
-                    disabled={isRechecking}
-                    className="flex items-center gap-1.5 px-2.5 py-1 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] rounded-lg text-xs font-medium text-slate-300 hover:text-white transition-colors cursor-pointer"
-                    title="Query payment gateway API for latest status"
-                  >
-                    <RotateCcw className={`w-3 h-3 ${isRechecking ? 'animate-spin text-[#f05e17]' : ''}`} />
-                    <span>{isRechecking ? 'Checking...' : 'Re-check'}</span>
-                  </button>
-                </div>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-3 py-1.5 bg-[#1a1d24] border border-[#242731] rounded-lg text-white focus:outline-none focus:border-[#f05e17] cursor-pointer"
+              >
+                <option value="all">All Statuses</option>
+                <option value="completed">Completed</option>
+                <option value="pending">Pending</option>
+                <option value="failed">Failed / Timeout</option>
+              </select>
+            </div>
 
-                {recheckMessage && (
-                  <div className="p-2.5 rounded-lg bg-[#1a1d24] border border-[#242731] text-slate-200 text-xs">
-                    {recheckMessage}
-                  </div>
-                )}
+            <span className="text-slate-400 font-medium tabular-nums">
+              {filteredTransactions.length} {filteredTransactions.length === 1 ? 'entry' : 'entries'}
+            </span>
+          </div>
 
-                {/* Highlighted 16-Digit OTT Voucher PIN Box */}
-                <div className="p-3 rounded-xl bg-[#1a1d24] border border-[#242731] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                      <Ticket className="w-3.5 h-3.5 text-[#f05e17]" />
-                      16-Digit OTT Voucher PIN
-                    </span>
-                    {resolvedPin && (
+          {/* Main Split View: Transaction Table & Inspector */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            {/* Table Column */}
+            <div className="lg:col-span-2 bg-[#13151a] rounded-xl border border-[#242731] overflow-hidden flex flex-col">
+              <div className="overflow-x-auto max-h-[580px]">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="sticky top-0 bg-[#1a1d24] z-10">
+                    <tr className="text-slate-400 text-[11px] font-medium border-b border-[#242731]">
+                      <th className="py-2.5 px-3.5">Provider</th>
+                      <th className="py-2.5 px-3.5">Reference</th>
+                      <th className="py-2.5 px-3.5">Amount</th>
+                      <th className="py-2.5 px-3.5">Voucher PIN</th>
+                      <th className="py-2.5 px-3.5">Time</th>
+                      <th className="py-2.5 px-3.5 text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#242731] text-slate-300">
+                    {filteredTransactions.length > 0 ? (
+                      filteredTransactions.map((tx) => {
+                        const isSelected = selectedTx?.id === tx.id;
+                        const isSuccess = tx.status === 'completed';
+                        const resolvedPin = resolveTransactionOttPin(tx);
+                        const formattedPin = format16DigitPin(resolvedPin || undefined);
+                        return (
+                          <tr
+                            key={tx.id}
+                            onClick={() => setSelectedTx(tx)}
+                            className={`cursor-pointer transition-colors ${
+                              isSelected ? 'bg-[#1a1d24]' : 'hover:bg-[#1a1d24]/60'
+                            }`}
+                          >
+                            <td className="py-3 px-3.5">
+                              <div className="flex items-center gap-2">
+                                <div className="w-11 h-6 rounded bg-[#1a1d24] p-0.5 border border-[#242731] shrink-0 flex items-center justify-center overflow-hidden">
+                                  <ProviderLogo provider={tx.provider} className="w-full h-full" />
+                                </div>
+                                <div>
+                                  <span className="font-medium text-white capitalize text-xs block">{tx.provider}</span>
+                                  {tx.channel && (
+                                    <span className="text-[11px] text-slate-400 capitalize">{tx.channel}</span>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-3.5 font-mono font-medium text-white">
+                              <div className="flex items-center gap-1.5">
+                                <span>{tx.transactionRef}</span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleCopyText(tx.transactionRef, `raw_${tx.id}`);
+                                  }}
+                                  className="p-1 rounded bg-[#1a1d24] hover:bg-[#232732] text-slate-400 hover:text-white border border-[#242731] cursor-pointer"
+                                  title="Copy reference"
+                                >
+                                  {copiedRefId === `raw_${tx.id}` ? (
+                                    <Check className="w-3 h-3 text-emerald-500" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </div>
+                            </td>
+                            <td className="py-3 px-3.5 font-mono text-emerald-500 font-semibold tabular-nums">
+                              {currency}{tx.amount.toFixed(2)}
+                            </td>
+                            <td className="py-3 px-3.5 font-mono">
+                              {formattedPin ? (
+                                <div className="flex items-center gap-1.5">
+                                  <span className="text-slate-200 font-medium text-[11px]">
+                                    {formattedPin}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleCopyPin(resolvedPin!, tx.id);
+                                    }}
+                                    className="p-1 rounded bg-[#1a1d24] hover:bg-[#232732] text-slate-400 hover:text-white border border-[#242731] cursor-pointer"
+                                    title="Copy 16-digit OTT Voucher PIN"
+                                  >
+                                    {copiedPinId === tx.id ? (
+                                      <Check className="w-3 h-3 text-emerald-500" />
+                                    ) : (
+                                      <Copy className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-slate-500 text-[11px]">—</span>
+                              )}
+                            </td>
+                            <td className="py-3 px-3.5 font-mono text-slate-400 text-[11px] tabular-nums">
+                              {new Date(tx.createdAt).toLocaleTimeString()}
+                            </td>
+                            <td className="py-3 px-3.5 text-right">
+                              <div className="flex items-center justify-end gap-1.5">
+                                <span
+                                  className={`text-xs font-medium ${
+                                    isSuccess
+                                      ? 'text-emerald-500'
+                                      : tx.status === 'pending'
+                                        ? 'text-amber-500'
+                                        : 'text-rose-500'
+                                  }`}
+                                >
+                                  {isSuccess ? 'Completed' : tx.status === 'pending' ? 'Pending' : 'Failed'}
+                                </span>
+                                {confirmDeleteTxId === tx.id ? (
+                                  <div
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="flex items-center gap-1 bg-rose-500/10 border border-rose-500/30 rounded px-1.5 py-0.5 text-[11px]"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        storage.deleteTransaction(tx.id);
+                                        setConfirmDeleteTxId(null);
+                                        if (selectedTx?.id === tx.id) setSelectedTx(null);
+                                      }}
+                                      className="font-medium text-rose-400 hover:text-rose-300 cursor-pointer"
+                                    >
+                                      Delete
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteTxId(null)}
+                                      className="text-slate-400 hover:text-white ml-1 cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setConfirmDeleteTxId(tx.id);
+                                    }}
+                                    className="p-1 text-slate-500 hover:text-rose-400 rounded transition-colors cursor-pointer"
+                                    title="Delete transaction"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    ) : (
+                      <tr>
+                        <td colSpan={6} className="py-12 text-center text-slate-400 text-xs">
+                          No matching gateway attempts found.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Right Sidebar: Transaction Inspector */}
+            <div className="bg-[#13151a] rounded-xl border border-[#242731] p-4 flex flex-col justify-between space-y-4">
+              {selectedTx ? (
+                <>
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-[#242731]">
+                      <div className="flex items-center gap-2 text-white font-semibold text-xs">
+                        <Bug className="w-4 h-4 text-[#f05e17]" />
+                        <span>Transaction Inspector</span>
+                      </div>
                       <button
                         type="button"
-                        onClick={() => handleCopyPin(resolvedPin, `inspector_${selectedTx.id}`)}
-                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#13151a] hover:bg-[#232732] text-slate-200 border border-[#242731] text-[11px] font-medium transition-colors cursor-pointer"
+                        onClick={() => handleRecheck(selectedTx.id)}
+                        disabled={isRechecking}
+                        className="flex items-center gap-1.5 px-2.5 py-1 bg-[#1a1d24] hover:bg-[#232732] border border-[#242731] text-slate-200 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
                       >
-                        {copiedPinId === `inspector_${selectedTx.id}` ? (
-                          <>
-                            <Check className="w-3 h-3 text-emerald-500" />
-                            <span>Copied</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3 h-3" />
-                            <span>Copy</span>
-                          </>
-                        )}
+                        <RotateCcw className={`w-3 h-3 ${isRechecking ? 'animate-spin' : ''}`} />
+                        <span>{isRechecking ? 'Checking...' : 'Re-check'}</span>
                       </button>
+                    </div>
+
+                    {recheckMessage && (
+                      <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/20 rounded-lg text-xs text-emerald-400 flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>{recheckMessage}</span>
+                      </div>
                     )}
-                  </div>
-                  <div className="text-sm font-mono font-semibold tracking-wider text-white bg-[#0b0c0f] px-3 py-2 rounded-lg border border-[#242731] select-all">
-                    {formattedPin || selectedTx.voucherCodeIssued || 'N/A'}
-                  </div>
-                  {resolvedPin && resolvedPin.length === 16 && (
-                    <div className="text-[11px] text-slate-400 flex items-center justify-between font-mono">
-                      <span>Raw: <strong className="text-slate-200 select-all">{resolvedPin}</strong></span>
-                      <span className="text-emerald-500 font-medium">{currency}{selectedTx.amount}</span>
+
+                    {/* Full Unmasked 16-Digit OTT Voucher PIN Panel */}
+                    {(() => {
+                      const fullPin = resolveTransactionOttPin(selectedTx);
+                      const formatted = format16DigitPin(fullPin || undefined);
+                      return (
+                        <div className="p-3 bg-[#1a1d24] border border-[#242731] rounded-lg space-y-2">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-medium text-slate-400 flex items-center gap-1.5">
+                              <Ticket className="w-3.5 h-3.5 text-[#f05e17]" />
+                              <span>16-Digit OTT Voucher PIN</span>
+                            </span>
+                            {fullPin && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyPin(fullPin, `inspector_${selectedTx.id}`)}
+                                className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#13151a] hover:bg-[#232732] text-slate-200 border border-[#242731] text-[11px] font-medium cursor-pointer"
+                              >
+                                {copiedPinId === `inspector_${selectedTx.id}` ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-500" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                          <div className="text-sm font-mono font-semibold tracking-wider text-white bg-[#0d0f13] px-3 py-2 rounded-md border border-[#242731] select-all">
+                            {formatted || 'N/A'}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Summary Details */}
+                    <div className="space-y-2 text-xs">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Reference</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-white font-medium">{selectedTx.transactionRef}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyText(selectedTx.transactionRef, `insp_ref_${selectedTx.id}`)}
+                            className="p-0.5 text-slate-400 hover:text-white cursor-pointer"
+                            title="Copy reference"
+                          >
+                            {copiedRefId === `insp_ref_${selectedTx.id}` ? (
+                              <Check className="w-3 h-3 text-emerald-500" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Gateway</span>
+                        <span className="text-slate-200 capitalize font-medium">
+                          {selectedTx.provider} {selectedTx.channel ? `(${selectedTx.channel})` : ''}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Plan &amp; Amount</span>
+                        <span className="text-white font-medium tabular-nums">
+                          {selectedTx.planName} ({currency}{selectedTx.amount})
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Site</span>
+                        <span className="text-slate-200 text-right">{selectedTx.siteName}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Customer</span>
+                        <span className="font-mono text-slate-200">{selectedTx.phoneNumber || '—'}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Voucher Ref</span>
+                        <span className="font-mono text-slate-200">{selectedTx.voucherCodeIssued || '—'}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Signature</span>
+                        <span
+                          className={`font-medium flex items-center gap-1 ${
+                            selectedTx.debugLogs?.signatureVerified !== false ? 'text-emerald-500' : 'text-rose-500'
+                          }`}
+                        >
+                          {selectedTx.debugLogs?.signatureVerified !== false ? (
+                            <>
+                              <ShieldCheck className="w-3.5 h-3.5" />
+                              <span>Verified</span>
+                            </>
+                          ) : (
+                            <>
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Failed</span>
+                            </>
+                          )}
+                        </span>
+                      </div>
                     </div>
-                  )}
+
+                    {/* Raw JSON Logs */}
+                    {(() => {
+                      const effectiveLogs = buildGuaranteedDebugLogs(selectedTx);
+                      return (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-400 font-medium">Raw Payload &amp; Response</span>
+                            <span className="font-mono text-emerald-500">HTTP {effectiveLogs.httpStatus || 200}</span>
+                          </div>
+                          <div className="bg-[#0d0f13] p-3 rounded-lg border border-[#242731] overflow-x-auto max-h-60 overflow-y-auto">
+                            <pre className="text-[11px] font-mono text-slate-300 leading-relaxed whitespace-pre-wrap">
+                              {JSON.stringify(effectiveLogs, null, 2)}
+                            </pre>
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="text-[11px] text-slate-500 border-t border-[#242731] pt-3">
+                    All PayLesotho, Khetsi Pay, and OTT transactions are signature-verified and stored in the ledger.
+                  </div>
+                </>
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center text-center py-12 text-slate-400">
+                  <FileText className="w-7 h-7 mb-2 opacity-30" />
+                  <p className="text-xs">Select a transaction to inspect gateway payloads.</p>
                 </div>
-
-                {/* Transaction Summary Details */}
-                <div className="space-y-2 text-xs text-slate-300">
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">Reference</span>
-                    <span className="text-white font-mono font-medium select-all">{selectedTx.transactionRef}</span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">Gateway</span>
-                    <span className="text-slate-200 font-medium capitalize">
-                      {selectedTx.provider} {selectedTx.channel ? `(${selectedTx.channel})` : ''}
-                    </span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">Plan &amp; Amount</span>
-                    <span className="text-white font-mono tabular-nums">{selectedTx.planName} ({currency}{selectedTx.amount})</span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">Site</span>
-                    <span className="text-slate-200">{selectedTx.siteName} {selectedTx.district ? `(${selectedTx.district})` : ''}</span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">Customer</span>
-                    <span className="text-white font-mono">{cleanCustomerPhone}</span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">Voucher Ref</span>
-                    <span className="text-slate-200 font-mono">{selectedTx.voucherCodeIssued || formattedPin || '—'}</span>
-                  </div>
-                  <div className="flex justify-between gap-2">
-                    <span className="text-slate-400">Signature</span>
-                    <span className="text-emerald-500 font-medium flex items-center gap-1">
-                      <ShieldCheck className="w-3.5 h-3.5" /> Verified
-                    </span>
-                  </div>
-                </div>
-
-                {/* Error Trace if Failed */}
-                {selectedTx.errorMessage && (
-                  <div className="p-3 bg-rose-500/10 border border-rose-500/25 rounded-lg text-xs text-rose-300 space-y-1">
-                    <div className="font-semibold flex items-center gap-1.5 text-rose-400">
-                      <XCircle className="w-3.5 h-3.5" /> Error Details
-                    </div>
-                    <p className="text-[11px] leading-relaxed">{selectedTx.errorMessage}</p>
-                  </div>
-                )}
-
-                {/* Raw JSON Payload Preview */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-400">Raw Payload &amp; Response</span>
-                    <span className="font-mono text-[11px] text-emerald-500">HTTP {debugData.httpStatus || 200}</span>
-                  </div>
-                  <div className="p-3 bg-[#080b12] rounded-lg border border-[#242731] font-mono text-[11px] text-slate-300 max-h-60 overflow-y-auto whitespace-pre leading-relaxed select-all">
-                    {JSON.stringify(debugData, null, 2)}
-                  </div>
-                </div>
-              </div>
-            );
-          })() : (
-            <p className="text-slate-400 text-xs text-center py-8">
-              Select a transaction on the left to inspect its voucher PIN, raw JSON payload, and verification details.
-            </p>
-          )}
-
-          <div className="pt-3 border-t border-[#242731] text-[11px] text-slate-400">
-            All PayLesotho, Khetsi Pay, and OTT transactions are signature-verified and stored in the ledger.
+              )}
+            </div>
           </div>
-        </div>
-      </div>
+        </>
+      )}
     </div>
   );
 };

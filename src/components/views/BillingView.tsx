@@ -130,6 +130,7 @@ export const BillingView: React.FC<BillingViewProps> = (props) => {
           voucherThreshold={props.voucherThreshold}
           onUpdateVoucherThreshold={props.onUpdateVoucherThreshold}
           onTriggerVoucherCheck={props.onTriggerVoucherCheck}
+          onOpenTransactionLedger={() => setActiveSubTab('transactions')}
         />
       )}
 
@@ -149,6 +150,8 @@ export const BillingView: React.FC<BillingViewProps> = (props) => {
       {activeSubTab === 'transactions' && (
         <TransactionsView
           transactions={props.transactions}
+          vouchers={props.vouchers}
+          plans={props.plans}
           onRecheckStatus={props.onRecheckStatus}
           selectedVertical={props.selectedVertical}
           currency={props.currency}

@@ -39,6 +39,9 @@ interface TransactionTrendsChartProps {
   currency: string;
   selectedVertical: VerticalType | 'all';
   onNavigateTab?: (tab: string) => void;
+  dailyPassPrice?: number;
+  freeConversionRate?: number;
+  onFreeConversionRateChange?: (rate: number) => void;
 }
 
 interface DailyTrendData {
@@ -50,6 +53,8 @@ interface DailyTrendData {
   dailyRevenue: number;
   cumulativeRevenue: number;
   projectedRevenue: number;
+  freeModeProjectedDaily: number;
+  freeModeProjectedCumulative: number;
   sessionsCount: number;
   freeSessionsCount: number;
   paidSessionsCount: number;
@@ -62,6 +67,8 @@ interface CustomTooltipProps {
   payload?: any[];
   label?: string;
   currency: string;
+  freeConversionRate: number;
+  dailyPassPrice: number;
 }
 
 function formatDataFromMb(mb: number): string {
@@ -84,13 +91,21 @@ function toLocalDateKey(isoOrDate: string | Date): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-const CustomTooltip: React.FC<CustomTooltipProps> = ({ active, payload, label, currency }) => {
+const CustomTooltip: React.FC<CustomTooltipProps> = ({
+  active,
+  payload,
+  label,
+  currency,
+  freeConversionRate,
+  dailyPassPrice
+}) => {
   if (!active || !payload || !payload.length) return null;
 
   const dataPoint = payload[0]?.payload as DailyTrendData | undefined;
+  const pctLabel = Math.round(freeConversionRate * 100);
 
   return (
-    <div className="bg-[#121829]/95 border border-[#232d42] backdrop-blur-md rounded-xl p-3.5 shadow-2xl min-w-[245px] font-mono text-xs">
+    <div className="bg-[#121829]/95 border border-[#232d42] backdrop-blur-md rounded-xl p-3.5 shadow-2xl min-w-[265px] font-mono text-xs">
       <div className="flex items-center justify-between pb-2 border-b border-[#232d42] mb-2.5">
         <span className="text-white font-bold">{dataPoint?.fullDate || label}</span>
         <span className="text-[10px] text-emerald-300 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30">
@@ -119,10 +134,23 @@ const CustomTooltip: React.FC<CustomTooltipProps> = ({ active, payload, label, c
           </span>
         </div>
 
+        <div className="flex items-center justify-between text-amber-300 pt-1 border-t border-[#1b233a]">
+          <span className="flex items-center gap-1.5 text-slate-300">
+            <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+            Free Mode Proj ({pctLabel}%):
+          </span>
+          <span className="font-bold tabular-nums">
+            {currency}{Number(dataPoint?.freeModeProjectedCumulative || 0).toFixed(2)}
+          </span>
+        </div>
+        <div className="text-[10px] text-slate-400 pl-3.5 -mt-1 tabular-nums">
+          +{currency}{Number(dataPoint?.freeModeProjectedDaily || 0).toFixed(2)}/day ({dataPoint?.freeSessionsCount || 0} free &times; {pctLabel}% &times; {currency}{dailyPassPrice})
+        </div>
+
         <div className="flex items-center justify-between text-purple-400 pt-1 border-t border-[#1b233a]">
           <span className="flex items-center gap-1.5 text-slate-300">
             <span className="w-2 h-2 rounded-full bg-purple-400"></span>
-            Projected Trend (7d):
+            Paid Trend (7d):
           </span>
           <span className="font-bold tabular-nums">
             {currency}{Number(dataPoint?.projectedRevenue || 0).toFixed(2)}
@@ -152,9 +180,9 @@ const CustomTooltip: React.FC<CustomTooltipProps> = ({ active, payload, label, c
           </span>
         </div>
 
-        <div className="flex items-center justify-between text-amber-300">
+        <div className="flex items-center justify-between text-pink-300">
           <span className="flex items-center gap-1.5 text-slate-400">
-            <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+            <span className="w-2 h-2 rounded-full bg-pink-400"></span>
             Data Consumed:
           </span>
           <span className="font-bold tabular-nums">
@@ -171,11 +199,22 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
   usageEvents = [],
   currency,
   selectedVertical,
-  onNavigateTab
+  onNavigateTab,
+  dailyPassPrice = 10,
+  freeConversionRate: externalConversionRate,
+  onFreeConversionRateChange
 }) => {
   const [timeframeDays, setTimeframeDays] = useState<7 | 14 | 30>(7);
+  const [internalConversionRate, setInternalConversionRate] = useState<number>(0.20);
+  const freeConversionRate =
+    typeof externalConversionRate === 'number' ? externalConversionRate : internalConversionRate;
+  const setConversionRate = (rate: number) => {
+    setInternalConversionRate(rate);
+    onFreeConversionRateChange?.(rate);
+  };
   const [visibleLines, setVisibleLines] = useState({
     cumulative: true,
+    freeProjected: true,
     projected: true,
     daily: true,
     volume: true,
@@ -200,7 +239,7 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
     return usageEvents.filter((u) => matchesVertical(u.vertical));
   }, [usageEvents, selectedVertical]);
 
-  // Aggregate daily revenue + usage metrics over the selected timeframe + Linear Regression Forecast
+  // Aggregate daily revenue + usage metrics + Free Mode conversion projection over the selected timeframe
   const {
     chartData,
     totalPeriodRevenue,
@@ -212,6 +251,7 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
     maxDailyRevenue,
     averageDailyRevenue,
     projectedTotalPeriodRevenue,
+    totalFreeModeProjectedPeriod,
     hasData
   } = useMemo(() => {
     const days: DailyTrendData[] = [];
@@ -238,6 +278,7 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
     });
 
     let runningCumulativeRevenue = 0;
+    let runningFreeModeProjected = 0;
 
     for (let i = timeframeDays - 1; i >= 0; i--) {
       const d = new Date(now);
@@ -260,6 +301,10 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
       const totalBytes = dayUsageList.reduce((sum, u) => sum + Math.max(0, Number(u.bytesTotal) || 0), 0);
       const dataConsumedMb = Number((totalBytes / (1024 * 1024)).toFixed(2));
 
+      const freeModeProjectedDaily = Number(
+        (freeSessionsCount * dailyPassPrice * freeConversionRate).toFixed(2)
+      );
+      runningFreeModeProjected += freeModeProjectedDaily;
       runningCumulativeRevenue += dailyRevenue;
 
       const displayDate = d.toLocaleDateString('en-US', {
@@ -283,6 +328,8 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
         dailyRevenue: Number(dailyRevenue.toFixed(2)),
         cumulativeRevenue: Number(runningCumulativeRevenue.toFixed(2)),
         projectedRevenue: Number(runningCumulativeRevenue.toFixed(2)),
+        freeModeProjectedDaily,
+        freeModeProjectedCumulative: Number(runningFreeModeProjected.toFixed(2)),
         sessionsCount,
         freeSessionsCount,
         paidSessionsCount,
@@ -343,9 +390,10 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
       maxDailyRevenue: maxRev,
       averageDailyRevenue: avgRev,
       projectedTotalPeriodRevenue: runningProjected,
+      totalFreeModeProjectedPeriod: Number(runningFreeModeProjected.toFixed(2)),
       hasData: dataExists
     };
-  }, [scopedTransactions, scopedUsageEvents, timeframeDays]);
+  }, [scopedTransactions, scopedUsageEvents, timeframeDays, dailyPassPrice, freeConversionRate]);
 
   const toggleLine = (key: keyof typeof visibleLines) => {
     setVisibleLines((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -394,6 +442,20 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
 
             <button
               type="button"
+              onClick={() => toggleLine('freeProjected')}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded transition-colors cursor-pointer ${
+                visibleLines.freeProjected
+                  ? 'bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/40'
+                  : 'text-slate-500 hover:text-slate-400'
+              }`}
+              title={`Projected revenue from Free Mode leads at ${Math.round(freeConversionRate * 100)}% conversion × ${currency}${dailyPassPrice}`}
+            >
+              <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+              <span>Free Proj ({Math.round(freeConversionRate * 100)}%)</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => toggleLine('projected')}
               className={`flex items-center gap-1 px-2 py-0.5 rounded transition-colors cursor-pointer ${
                 visibleLines.projected
@@ -403,7 +465,7 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
               title="Projected revenue curve based on 7-day linear regression"
             >
               <span className="w-2 h-2 rounded-full bg-purple-400"></span>
-              <span>Projected</span>
+              <span>Paid Trend</span>
             </button>
 
             <button
@@ -450,13 +512,32 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
               onClick={() => toggleLine('dataMb')}
               className={`flex items-center gap-1 px-2 py-0.5 rounded transition-colors cursor-pointer ${
                 visibleLines.dataMb
-                  ? 'bg-amber-500/20 text-amber-300 font-semibold border border-amber-500/40'
+                  ? 'bg-pink-500/20 text-pink-300 font-semibold border border-pink-500/40'
                   : 'text-slate-500 hover:text-slate-400'
               }`}
             >
-              <span className="w-2 h-2 rounded-full bg-amber-400"></span>
+              <span className="w-2 h-2 rounded-full bg-pink-400"></span>
               <span>Data (MB)</span>
             </button>
+          </div>
+
+          {/* Free Mode Conversion Tier Selector (synced with Fleet Overview) */}
+          <div className="flex items-center bg-[#161d31] border border-amber-500/30 rounded-lg p-0.5 text-xs font-mono">
+            {([0.10, 0.20, 0.35] as const).map((rate) => (
+              <button
+                key={rate}
+                type="button"
+                onClick={() => setConversionRate(rate)}
+                className={`px-2 py-1 rounded-md transition-all cursor-pointer tabular-nums ${
+                  freeConversionRate === rate
+                    ? 'bg-amber-500 text-slate-950 font-bold shadow-sm'
+                    : 'text-amber-300/80 hover:text-white'
+                }`}
+                title={`Model ${Math.round(rate * 100)}% Free Mode conversion at ${currency}${dailyPassPrice}/day`}
+              >
+                {Math.round(rate * 100)}%
+              </button>
+            ))}
           </div>
 
           {/* Timeframe Selectors */}
@@ -507,16 +588,16 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
           </div>
         </div>
 
-        <div className="bg-[#161d31]/70 border border-[#232d42] rounded-lg p-2.5 font-mono">
-          <div className="text-[10px] text-slate-400 uppercase tracking-wider flex items-center justify-between">
-            <span>Projected Run</span>
-            <Sparkles className="w-3 h-3 text-purple-400" />
+        <div className="bg-[#161d31]/70 border border-amber-500/35 rounded-lg p-2.5 font-mono">
+          <div className="text-[10px] text-amber-300 uppercase tracking-wider flex items-center justify-between">
+            <span>Free Proj ({Math.round(freeConversionRate * 100)}%)</span>
+            <Sparkles className="w-3 h-3 text-amber-400" />
           </div>
-          <div className="text-base font-bold text-purple-400 mt-1 tabular-nums">
-            {currency}{projectedTotalPeriodRevenue.toFixed(2)}
+          <div className="text-base font-bold text-amber-400 mt-1 tabular-nums">
+            {currency}{totalFreeModeProjectedPeriod.toFixed(2)}
           </div>
-          <div className="text-[10px] text-slate-500 mt-0.5">
-            7d Linear regression
+          <div className="text-[10px] text-slate-400 mt-0.5">
+            {totalPeriodFreeSessions} free &times; {currency}{dailyPassPrice} (Paid trend {currency}{projectedTotalPeriodRevenue.toFixed(0)})
           </div>
         </div>
 
@@ -599,7 +680,13 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
                 allowDecimals={false}
               />
               <Tooltip
-                content={<CustomTooltip currency={currency} />}
+                content={
+                  <CustomTooltip
+                    currency={currency}
+                    freeConversionRate={freeConversionRate}
+                    dailyPassPrice={dailyPassPrice}
+                  />
+                }
               />
               <Legend
                 wrapperStyle={{
@@ -623,13 +710,28 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
                 />
               )}
 
+              {/* Free Mode Projected Revenue Line */}
+              {visibleLines.freeProjected && (
+                <Line
+                  yAxisId="revenue"
+                  type="monotone"
+                  dataKey="freeModeProjectedCumulative"
+                  name={`Free Mode Projection (${Math.round(freeConversionRate * 100)}%)`}
+                  stroke="#fbbf24"
+                  strokeWidth={2.25}
+                  strokeDasharray="6 4"
+                  dot={{ r: 3, fill: '#fbbf24', stroke: '#0f1422', strokeWidth: 1.5 }}
+                  activeDot={{ r: 6, fill: '#fbbf24', stroke: '#ffffff', strokeWidth: 2 }}
+                />
+              )}
+
               {/* Projected Revenue Line */}
               {visibleLines.projected && (
                 <Line
                   yAxisId="revenue"
                   type="monotone"
                   dataKey="projectedRevenue"
-                  name="Projected Revenue (7d Trend)"
+                  name="Paid Revenue Trend (7d)"
                   stroke="#a855f7"
                   strokeWidth={2}
                   strokeDasharray="5 5"
@@ -688,11 +790,11 @@ export const TransactionTrendsChart: React.FC<TransactionTrendsChartProps> = ({
                   type="monotone"
                   dataKey="dataConsumedMb"
                   name="Data Consumed (MB)"
-                  stroke="#f59e0b"
+                  stroke="#ec4899"
                   strokeWidth={2}
                   strokeDasharray="3 3"
-                  dot={{ r: 2.5, fill: '#f59e0b', stroke: '#0f1422', strokeWidth: 1 }}
-                  activeDot={{ r: 5, fill: '#f59e0b', stroke: '#ffffff', strokeWidth: 2 }}
+                  dot={{ r: 2.5, fill: '#ec4899', stroke: '#0f1422', strokeWidth: 1 }}
+                  activeDot={{ r: 5, fill: '#ec4899', stroke: '#ffffff', strokeWidth: 2 }}
                 />
               )}
             </LineChart>

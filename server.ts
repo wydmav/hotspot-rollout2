@@ -1411,7 +1411,7 @@ function savePortalConfigsToDisk(configs: Record<string, any>) {
       });
     }
     const serialized = JSON.stringify(configs, null, 2);
-    fs.writeFileSync(portalConfigFilePath, serialized, 'utf-8');
+    atomicWriteFileSync(portalConfigFilePath, serialized, 0o644);
     // Never write runtime portal configs into public/ static directory; remove legacy copy if present
     try {
       if (fs.existsSync(legacyPortalConfigFilePath)) {
@@ -1419,6 +1419,32 @@ function savePortalConfigsToDisk(configs: Record<string, any>) {
       }
     } catch {}
   } catch {}
+}
+
+function atomicWriteFileSync(targetPath: string, data: string, mode = 0o600) {
+  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, data, { encoding: 'utf-8', mode });
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function normalizeRouterMemoryPercent(rawVal: unknown, fallback = 22): number {
+  const num = Number(rawVal);
+  if (!Number.isFinite(num) || num < 0) return fallback;
+  if (num <= 100) return Math.round(num);
+  // MikroTik /system resource get free-memory reports raw free bytes (e.g. ~697MB free on 1GB hAP ax2/ax3)
+  let totalBytes = 1024 * 1024 * 1024; // 1 GiB default (hAP ax2 / hAP ax3)
+  if (num > totalBytes) {
+    // Round up to next power-of-two GiB tier (2G, 4G, 8G, 16G)
+    while (totalBytes < num && totalBytes < 64 * 1024 * 1024 * 1024) {
+      totalBytes *= 2;
+    }
+  } else if (num <= 256 * 1024 * 1024 && num > 64 * 1024 * 1024) {
+    totalBytes = 256 * 1024 * 1024;
+  } else if (num <= 512 * 1024 * 1024 && num > 256 * 1024 * 1024) {
+    totalBytes = 512 * 1024 * 1024;
+  }
+  const usedPct = Math.round(((totalBytes - num) / totalBytes) * 100);
+  return Math.max(4, Math.min(98, usedPct));
 }
 
 function resolveServerWalledGardenMediaUrl(rawUrl: string, baseUrl: string, title = 'T-Connect', subtitle = ''): string {
@@ -2478,6 +2504,10 @@ function compileRouterSplashHtml(host: string, protocol: string, scope = 'hotspo
       mac: '$(mac)',
       ip: '$(ip)',
       scope: '${scope}',
+      routerId: ${JSON.stringify(matchedRouter?.id || '')},
+      routerName: ${JSON.stringify(matchedRouter?.name || '')},
+      siteName: ${JSON.stringify(matchedRouter?.siteName || '')},
+      district: ${JSON.stringify((matchedRouter as any)?.district || '')},
       planId: selectedPlanId,
       planName: selectedPlanName,
       durationSeconds: selectedPlanDurationSec
@@ -3419,7 +3449,7 @@ function loadServerPortalStore(): ServerPortalStore {
 
   try {
     const serialized = JSON.stringify(store, null, 2);
-    fs.writeFileSync(serverStoreFilePath, serialized, { encoding: 'utf-8', mode: 0o600 });
+    atomicWriteFileSync(serverStoreFilePath, serialized, 0o600);
     // Security hardening: never store runtime secrets or customer PII inside public/
     if (fs.existsSync(legacyServerStoreFilePath)) {
       fs.unlinkSync(legacyServerStoreFilePath);
@@ -3432,7 +3462,7 @@ function loadServerPortalStore(): ServerPortalStore {
 function saveServerPortalStore(store: ServerPortalStore) {
   try {
     const serialized = JSON.stringify(store, null, 2);
-    fs.writeFileSync(serverStoreFilePath, serialized, { encoding: 'utf-8', mode: 0o600 });
+    atomicWriteFileSync(serverStoreFilePath, serialized, 0o600);
     if (fs.existsSync(legacyServerStoreFilePath)) {
       fs.unlinkSync(legacyServerStoreFilePath);
     }
@@ -7202,6 +7232,15 @@ app.post('/api/portal/guest-connect', (req: Request, res: Response) => {
   const nowIso = new Date().toISOString();
 
   const routerCtx = resolveAdoptedRouterForLead(body);
+  // Record live splash activity when the incoming request carries an explicit routerId
+  const explicitRouterId = String(body.routerId || '').trim();
+  if (explicitRouterId) {
+    const directRouter = monitoredRouters.get(explicitRouterId);
+    if (directRouter) {
+      directRouter.lastSplashActivityAt = Date.now();
+    }
+  }
+
   const allPortalCfgs = loadSavedPortalConfigs();
   const scopeCfg = allPortalCfgs[routerCtx.scope] || allPortalCfgs['hotspot'] || {};
   const rawCfgFreeMins = Number(scopeCfg.freeAccessDurationMinutes) || 1440;
@@ -7215,13 +7254,40 @@ app.post('/api/portal/guest-connect', (req: Request, res: Response) => {
       : rawBodyDurSec || 86400;
   const expiresIso = new Date(Date.now() + resolvedDurationSec * 1000).toISOString();
 
+  const incomingPaidAmt = Number(body.amount) || 0;
+  const incomingRef = String(body.voucherCode || body.transactionRef || body.paymentRef || '').trim();
+  const isIncomingPaid =
+    incomingPaidAmt > 0 ||
+    String(body.accessType || '').toLowerCase() === 'paid' ||
+    ['mpesa', 'ecocash', 'khetsi', 'ottvoucher'].includes(String(body.paymentMethod || body.mode || '').toLowerCase());
+
   // Check for existing active session on another hotspot (or Step 1 -> Step 2 Free Mode confirmation / 24h auto-reconnect)
+  // Append-only payment integrity: if this is a NEW paid purchase with a distinct payment reference/voucher,
+  // never overwrite an earlier paid purchase by the same subscriber (preserves repeat buyer revenue!).
   const existingIdx = serverStore.guestEvents.findIndex((ev: any) => {
     const evMac = String(ev.clientMac || ev.mac || '').trim().toLowerCase();
     const evPhone = String(ev.phone || ev.guestPhone || '').replace(/\D/g, '');
     const macMatch = inMac && evMac === inMac;
     const phoneMatch = inPhone.length >= 8 && evPhone.length >= 8 && (evPhone.includes(inPhone) || inPhone.includes(evPhone));
-    return macMatch || phoneMatch;
+    if (!macMatch && !phoneMatch) return false;
+    if (isIncomingPaid) {
+      const evAmt = Number(ev.amount) || 0;
+      const evRef = String(ev.voucherCode || ev.transactionRef || ev.paymentRef || '').trim();
+      const evWasPaid =
+        evAmt > 0 ||
+        String(ev.accessType || '').toLowerCase() === 'paid' ||
+        ['mpesa', 'ecocash', 'khetsi', 'ottvoucher'].includes(String(ev.paymentMethod || ev.mode || '').toLowerCase());
+      if (evWasPaid && incomingRef && evRef && incomingRef.toLowerCase() !== evRef.toLowerCase()) {
+        return false; // Distinct paid settlement -> append new immutable row instead of overwriting!
+      }
+      if (evWasPaid && (!incomingRef || !evRef)) {
+        const evTs = new Date(ev.startedAt || ev.capturedAt || 0).getTime();
+        if (Date.now() - evTs > 5 * 60 * 1000) {
+          return false; // Repeat purchase on a different visit -> append new row
+        }
+      }
+    }
+    return true;
   });
 
   if (existingIdx >= 0) {
@@ -7843,8 +7909,15 @@ function resolveAdoptedRouterForLead(payload: any): {
   );
 
   if (!matchedRouter && routersList.length > 0) {
+    const scopeMatches = (r: MonitoredRouter) => {
+      const rv = String(r.vertical || 'hotspot').toLowerCase();
+      return rv === normalizedScope || (rv === 'village' && normalizedScope === 'community');
+    };
+    // Online-first fallback: never attribute a live lead to an offline router when an online router exists in the same scope
     matchedRouter =
-      routersList.find((r) => String(r.vertical || 'hotspot').toLowerCase() === normalizedScope) ||
+      routersList.find((r) => scopeMatches(r) && r.status === 'online') ||
+      routersList.find((r) => r.status === 'online') ||
+      routersList.find((r) => scopeMatches(r)) ||
       routersList[0];
   }
 
@@ -8070,6 +8143,66 @@ async function dispatchPartnerWebhooksForLead(ev: any, targetPartnerId?: string)
     serverStore.partnerWebhookLogs.unshift(logItem);
     if (serverStore.partnerWebhookLogs.length > 100) {
       serverStore.partnerWebhookLogs.pop();
+    }
+
+    // Automatic 3-attempt retry with backoff when a partner endpoint temporarily fails
+    if (!success) {
+      const retryDelaysMs = [15_000, 60_000, 180_000];
+      const webhookUrl = partner.webhookUrl.trim();
+      const scheduleRetry = (attemptIdx: number) => {
+        if (attemptIdx >= retryDelaysMs.length) return;
+        const timer = setTimeout(async () => {
+          let retryStatus = 0;
+          let retryOk = false;
+          let retryDetail = '';
+          try {
+            await assertPublicOutboundUrl(webhookUrl);
+            const rResp = await fetch(webhookUrl, {
+              method: 'POST',
+              redirect: 'error',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-TConnect-Event': 'lead.captured',
+                'X-TConnect-Signature': `sha256=${signature}`,
+                'X-TConnect-Retry-Attempt': String(attemptIdx + 1),
+                'User-Agent': 'T-Connect-Control-Tower-Webhook/1.0'
+              },
+              body: rawBody,
+              signal: AbortSignal.timeout(4500)
+            });
+            retryStatus = rResp.status;
+            retryOk = rResp.ok;
+            retryDetail = `Retry #${attemptIdx + 1}: HTTP ${rResp.status} (${rResp.statusText || 'OK'})`;
+          } catch (rErr: any) {
+            retryStatus = 0;
+            retryOk = false;
+            retryDetail = `Retry #${attemptIdx + 1}: ${rErr?.message || 'Endpoint unreachable'}`;
+          }
+          serverStore.partnerWebhookLogs.unshift({
+            id: `whlog_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+            partnerId: partner.id,
+            companyName: partner.companyName,
+            leadId: leadPayload.leadId,
+            scope: leadPayload.hotspotPolicyScope,
+            webhookUrl,
+            status: retryStatus,
+            success: retryOk,
+            deliveredAt: new Date().toISOString(),
+            detail: retryDetail
+          });
+          if (serverStore.partnerWebhookLogs.length > 100) {
+            serverStore.partnerWebhookLogs.pop();
+          }
+          saveServerPortalStore(serverStore);
+          if (!retryOk) {
+            scheduleRetry(attemptIdx + 1);
+          }
+        }, retryDelaysMs[attemptIdx]);
+        if (typeof (timer as any).unref === 'function') {
+          (timer as any).unref();
+        }
+      };
+      scheduleRetry(0);
     }
   }
 
@@ -8925,6 +9058,7 @@ interface MonitoredRouter {
   lastHeartbeat: string;
   lastHeartbeatTimestamp: number;
   lastRealHeartbeatAt?: number;
+  lastSplashActivityAt?: number;
   uptime: string;
   cpuLoad: number;
   memoryUsage: number;
@@ -9256,7 +9390,7 @@ if (Array.isArray(serverStore.routers) && serverStore.routers.length > 0) {
       lastHeartbeatTimestamp: isCurrentlyOnline ? savedRealHb : (anchorMs || 0),
       uptime: isCurrentlyOnline ? (r.uptime && r.uptime !== '0m' ? r.uptime : '1h') : '0m',
       cpuLoad: isCurrentlyOnline ? (r.cpuLoad || 3) : 0,
-      memoryUsage: isCurrentlyOnline ? (r.memoryUsage || 20) : 0,
+      memoryUsage: isCurrentlyOnline ? normalizeRouterMemoryPercent(r.memoryUsage, 20) : 0,
       activeSessions: isCurrentlyOnline ? (r.activeSessions || 0) : 0,
       missedBeats: isCurrentlyOnline ? 0 : (initialStatus === 'offline' ? Math.max(2, Math.floor(offlineSec / 15)) : 0),
       offlineSince: offlineStartIso,
@@ -9396,7 +9530,7 @@ app.post('/api/devices/sync', requireAdminAuth(['Owner', 'Super Admin', 'Admin',
           lastRealHeartbeatAt: incomingHb || undefined,
           uptime: isTrulyOnline ? (r.uptime && r.uptime !== '0m' ? r.uptime : '1h') : '0m',
           cpuLoad: isTrulyOnline ? (r.cpuLoad || 3) : 0,
-          memoryUsage: isTrulyOnline ? (r.memoryUsage || 20) : 0,
+          memoryUsage: isTrulyOnline ? normalizeRouterMemoryPercent(r.memoryUsage, 20) : 0,
           activeSessions: isTrulyOnline ? (r.activeSessions || 0) : 0,
           missedBeats: isTrulyOnline ? 0 : (resolvedStatus === 'offline' ? Math.max(2, Math.floor(offlineElapsedSec / 15)) : 0),
           offlineSince: resolvedStatus === 'offline' ? (r.offlineSince || new Date(anchorMs).toISOString()) : undefined,
@@ -9508,6 +9642,10 @@ app.get('/api/devices/watchdog/status', (_req: Request, res: Response) => {
       lastHeartbeat: router.lastHeartbeat,
       lastHeartbeatTimestamp: router.lastHeartbeatTimestamp,
       lastRealHeartbeatAt: router.lastRealHeartbeatAt,
+      lastSplashActivityAt: router.lastSplashActivityAt,
+      splashActiveWhileHeartbeatSilent:
+        router.status === 'offline' &&
+        Boolean(router.lastSplashActivityAt && Date.now() - router.lastSplashActivityAt < 24 * 60 * 60 * 1000),
       secondsSinceHeartbeat: elapsedSeconds,
       elapsedSecondsWithoutHeartbeat: elapsedSeconds,
       missedBeats: router.missedBeats,
@@ -9515,7 +9653,7 @@ app.get('/api/devices/watchdog/status', (_req: Request, res: Response) => {
       offlineReason: router.offlineReason,
       uptime: router.uptime,
       cpuLoad: router.cpuLoad,
-      memoryUsage: router.memoryUsage,
+      memoryUsage: normalizeRouterMemoryPercent(router.memoryUsage, 0),
       activeSessions: router.activeSessions,
       webfigUrl: `http://${router.wireguardIp}:80`,
       winboxHost: router.wireguardIp,
@@ -9735,7 +9873,7 @@ app.all('/api/devices/:routerId/heartbeat', async (req: Request, res: Response) 
   }
 
   const cpu = Number(body.cpu ?? query.cpu ?? 3);
-  const memory = Number(body.mem ?? body.memory ?? query.mem ?? 22);
+  const memory = normalizeRouterMemoryPercent(body.mem ?? body.memory ?? query.mem, 22);
   const uptime = String(body.uptime ?? query.uptime ?? '1h');
   const sessions = Number(body.sessions ?? body.activeSessions ?? query.sessions ?? 0);
   const wanIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || '127.0.0.1';
@@ -9908,7 +10046,7 @@ app.all('/api/devices/:routerId/heartbeat.rsc', (req: Request, res: Response) =>
   const query = req.query || {};
 
   const cpu = Number(body.cpu ?? query.cpu ?? 3);
-  const memory = Number(body.mem ?? body.memory ?? query.mem ?? 22);
+  const memory = normalizeRouterMemoryPercent(body.mem ?? body.memory ?? query.mem, 22);
   const uptime = String(body.uptime ?? query.uptime ?? '1h');
   const sessions = Number(body.sessions ?? body.activeSessions ?? query.sessions ?? 0);
   const wanIp = (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() || req.ip || '127.0.0.1';
