@@ -26,12 +26,25 @@ import {
   AlertTriangle,
   Edit2,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Users,
+  BarChart3,
+  Eye,
+  SlidersHorizontal
 } from 'lucide-react';
 import { CaptivePortalLead, VerticalType } from '../../types';
 import { storage } from '../../services/storage';
 import { auditService } from '../../services/audit';
 import { copyToClipboard } from '../../utils/clipboard';
+
+interface PartnerAllowedFieldsState {
+  fullName: boolean;
+  phone: boolean;
+  email: boolean;
+  location: boolean;
+  timestamp: boolean;
+  accessMode: boolean;
+}
 
 interface PartnerApiKeyItem {
   id: string;
@@ -41,14 +54,44 @@ interface PartnerApiKeyItem {
   allowedScopes: string[];
   allowedRouterIds?: string[];
   allowedSites: string[];
+  allowedAccessModes?: 'all' | 'free_only' | 'paid_only';
+  allowedFields?: PartnerAllowedFieldsState;
+  apiAccessMode?: 'read_only' | 'read_write';
+  adAnalyticsEnabled?: boolean;
+  assignedAdCampaignIds?: string[];
+  assignedSponsorNames?: string[];
+  rateLimitPerMinute?: number;
   webhookUrl: string;
   webhookSecret: string;
   status: 'active' | 'revoked';
   createdAt: string;
   leadsResetAt?: string;
   matchedLeadsCount?: number;
+  matchedAdImpressions?: number;
+  matchedAdClicks?: number;
   lastUsedAt?: string;
   totalRequests?: number;
+}
+
+interface PartnerPortalUserItem {
+  id: string;
+  partnerId: string;
+  partnerCompany: string;
+  email: string;
+  name: string;
+  status: 'active' | 'suspended';
+  createdAt: string;
+  lastLoginAt?: string | null;
+}
+
+interface AdCampaignSummaryItem {
+  id: string;
+  title: string;
+  sponsorName: string;
+  enabled: boolean;
+  targetScope: string;
+  impressions: number;
+  clicks: number;
 }
 
 interface PartnerWebhookLogItem {
@@ -86,17 +129,43 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
   const [copiedText, setCopiedText] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Partner REST API & Scoped Keys State
+  // Partner REST API, Governance & Scoped Keys State
+  const PARTNER_PUBLIC_BASE = 'https://hotspot.tconnect.co.ls';
   const [showPartnerApiPanel, setShowPartnerApiPanel] = useState<boolean>(true);
   const [partnerKeys, setPartnerKeys] = useState<PartnerApiKeyItem[]>([]);
+  const [partnerPortalUsers, setPartnerPortalUsers] = useState<PartnerPortalUserItem[]>([]);
+  const [availableAdCampaigns, setAvailableAdCampaigns] = useState<AdCampaignSummaryItem[]>([]);
   const [webhookLogs, setWebhookLogs] = useState<PartnerWebhookLogItem[]>([]);
   const [newCompanyName, setNewCompanyName] = useState('');
   const [newCampaignName, setNewCampaignName] = useState('');
-  const [newScopes, setNewScopes] = useState<string[]>(['hotspot', 'stadium']);
+  const [newScopes, setNewScopes] = useState<string[]>(['*']);
   const [newRouterIds, setNewRouterIds] = useState<string[]>(['*']);
   const [newSitesInput, setNewSitesInput] = useState('*');
   const [newWebhookUrl, setNewWebhookUrl] = useState('');
+  const [newAccessModes, setNewAccessModes] = useState<'all' | 'free_only' | 'paid_only'>('all');
+  const [newApiAccessMode, setNewApiAccessMode] = useState<'read_only' | 'read_write'>('read_only');
+  const [newAllowedFields, setNewAllowedFields] = useState<PartnerAllowedFieldsState>({
+    fullName: true,
+    phone: true,
+    email: true,
+    location: true,
+    timestamp: true,
+    accessMode: true
+  });
+  const [newAdAnalyticsEnabled, setNewAdAnalyticsEnabled] = useState<boolean>(true);
+  const [newAssignedCampaignIds, setNewAssignedCampaignIds] = useState<string[]>([]);
+  const [newSponsorTagsInput, setNewSponsorTagsInput] = useState('');
   const [isCreatingKey, setIsCreatingKey] = useState(false);
+
+  // Partner Portal User Creation State
+  const [newPortalUserPartnerId, setNewPortalUserPartnerId] = useState('');
+  const [newPortalUserName, setNewPortalUserName] = useState('');
+  const [newPortalUserEmail, setNewPortalUserEmail] = useState('');
+  const [newPortalUserPassword, setNewPortalUserPassword] = useState('');
+  const [isCreatingPortalUser, setIsCreatingPortalUser] = useState(false);
+  const [resetPasswordUserId, setResetPasswordUserId] = useState<string | null>(null);
+  const [resetPasswordDraft, setResetPasswordDraft] = useState('');
+
   const [testingWebhookId, setTestingWebhookId] = useState<string | null>(null);
   const [verifyingKeyId, setVerifyingKeyId] = useState<string | null>(null);
   const [resettingKeyId, setResettingKeyId] = useState<string | null>(null);
@@ -109,6 +178,19 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
   >([]);
   const [editingRoutersKeyId, setEditingRoutersKeyId] = useState<string | null>(null);
   const [editingRoutersDraft, setEditingRoutersDraft] = useState<string[]>(['*']);
+  const [editingAccessModesDraft, setEditingAccessModesDraft] = useState<'all' | 'free_only' | 'paid_only'>('all');
+  const [editingApiModeDraft, setEditingApiModeDraft] = useState<'read_only' | 'read_write'>('read_only');
+  const [editingFieldsDraft, setEditingFieldsDraft] = useState<PartnerAllowedFieldsState>({
+    fullName: true,
+    phone: true,
+    email: true,
+    location: true,
+    timestamp: true,
+    accessMode: true
+  });
+  const [editingAdAnalyticsDraft, setEditingAdAnalyticsDraft] = useState<boolean>(true);
+  const [editingCampaignIdsDraft, setEditingCampaignIdsDraft] = useState<string[]>([]);
+  const [editingSponsorTagsDraft, setEditingSponsorTagsDraft] = useState<string>('');
   const [isSavingRoutersKey, setIsSavingRoutersKey] = useState<boolean>(false);
   const [confirmDeleteLeadId, setConfirmDeleteLeadId] = useState<string | null>(null);
   const [confirmDeleteKeyId, setConfirmDeleteKeyId] = useState<string | null>(null);
@@ -220,8 +302,15 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
       const res = await fetch('/api/admin/partner-keys');
       const data = await res.json();
       if (data?.success) {
-        if (Array.isArray(data.keys)) setPartnerKeys(data.keys);
+        if (Array.isArray(data.keys)) {
+          setPartnerKeys(data.keys);
+          if (!newPortalUserPartnerId && data.keys.length > 0) {
+            setNewPortalUserPartnerId(data.keys[0].id);
+          }
+        }
         if (Array.isArray(data.adoptedRouters)) setServerAdoptedRouters(data.adoptedRouters);
+        if (Array.isArray(data.adCampaigns)) setAvailableAdCampaigns(data.adCampaigns);
+        if (Array.isArray(data.portalUsers)) setPartnerPortalUsers(data.portalUsers);
         if (Array.isArray(data.webhookLogs)) setWebhookLogs(data.webhookLogs);
       }
     } catch {}
@@ -408,6 +497,23 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
       ? keyItem.allowedRouterIds
       : ['*'];
     setEditingRoutersDraft(existing);
+    setEditingAccessModesDraft(keyItem.allowedAccessModes || 'all');
+    setEditingApiModeDraft(keyItem.apiAccessMode || 'read_only');
+    setEditingFieldsDraft({
+      fullName: keyItem.allowedFields?.fullName !== false,
+      phone: keyItem.allowedFields?.phone !== false,
+      email: keyItem.allowedFields?.email !== false,
+      location: keyItem.allowedFields?.location !== false,
+      timestamp: keyItem.allowedFields?.timestamp !== false,
+      accessMode: keyItem.allowedFields?.accessMode !== false
+    });
+    setEditingAdAnalyticsDraft(keyItem.adAnalyticsEnabled !== false);
+    setEditingCampaignIdsDraft(Array.isArray(keyItem.assignedAdCampaignIds) ? keyItem.assignedAdCampaignIds : []);
+    setEditingSponsorTagsDraft(
+      Array.isArray(keyItem.assignedSponsorNames) && keyItem.assignedSponsorNames.length > 0
+        ? keyItem.assignedSponsorNames.join(', ')
+        : keyItem.companyName
+    );
     setEditingRoutersKeyId(keyItem.id);
   };
 
@@ -430,28 +536,34 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
     setIsSavingRoutersKey(true);
     try {
       const hasSpecific = editingRoutersDraft.length > 0 && !editingRoutersDraft.includes('*');
+      const sponsorTags = editingSponsorTagsDraft
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const res = await fetch(`/api/admin/partner-keys/${keyItem.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           allowedRouterIds: editingRoutersDraft.length > 0 ? editingRoutersDraft : ['*'],
-          allowedScopes: hasSpecific ? ['*'] : keyItem.allowedScopes
+          allowedScopes: hasSpecific ? ['*'] : keyItem.allowedScopes,
+          allowedAccessModes: editingAccessModesDraft,
+          apiAccessMode: editingApiModeDraft,
+          allowedFields: editingFieldsDraft,
+          adAnalyticsEnabled: editingAdAnalyticsDraft,
+          assignedAdCampaignIds: editingCampaignIdsDraft,
+          assignedSponsorNames: sponsorTags.length > 0 ? sponsorTags : [keyItem.companyName]
         })
       });
       const data = await res.json();
       if (data?.success && Array.isArray(data.keys)) {
         setPartnerKeys(data.keys);
         setEditingRoutersKeyId(null);
-        showToast(
-          hasSpecific
-            ? `Updated ${keyItem.companyName} API key to ${editingRoutersDraft.length} selected router(s)`
-            : `Updated ${keyItem.companyName} API key to All Adopted Routers`
-        );
+        showToast(`Saved governance policy for ${keyItem.companyName}`);
       } else {
-        showToast(data?.message || 'Failed to update assigned routers');
+        showToast(data?.message || 'Failed to update partner policy');
       }
     } catch {
-      showToast('Network error updating assigned routers');
+      showToast('Network error updating partner policy');
     } finally {
       setIsSavingRoutersKey(false);
     }
@@ -460,16 +572,22 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
   const handleVerifyKeyEnforcement = async (keyItem: PartnerApiKeyItem) => {
     setVerifyingKeyId(keyItem.id);
     try {
-      const [leadsRes, blockedRes] = await Promise.all([
+      const [leadsRes, blockedRes, writeRes] = await Promise.all([
         fetch(`/api/v1/partner/leads?limit=50`, {
           headers: { 'X-API-Key': keyItem.apiKey }
         }),
         fetch(`/api/gateways`, {
           headers: { 'X-API-Key': keyItem.apiKey }
+        }),
+        fetch(`/api/v1/partner/leads`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-API-Key': keyItem.apiKey },
+          body: JSON.stringify({ fullName: 'Probe Test', phone: '58000000' })
         })
       ]);
       const leadsData = await leadsRes.json();
       const isIsolated = blockedRes.status === 403;
+      const isReadOnlyBlocked = (keyItem.apiAccessMode || 'read_only') === 'read_only' ? writeRes.status === 403 : true;
       const sampleLead = Array.isArray(leadsData?.leads) && leadsData.leads[0] ? leadsData.leads[0] : null;
       const leadsOnlyClean =
         !sampleLead ||
@@ -482,12 +600,14 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
 
       const routerCount = leadsData?.summary?.assignedRoutersCount ?? 0;
       const summary =
-        leadsRes.ok && isIsolated && leadsOnlyClean
-          ? `VERIFIED LEADS-ONLY: ${leadsData?.pagination?.totalLeads ?? 0} lead(s) across ${routerCount} assigned router(s) · Exposes Name, Phone, Email & Where Authenticated only · Revenue/Hardware blocked (HTTP 403).`
-          : `Check status: Leads HTTP ${leadsRes.status}, Isolation HTTP ${blockedRes.status}`;
+        leadsRes.ok && isIsolated && leadsOnlyClean && isReadOnlyBlocked
+          ? `VERIFIED: ${leadsData?.pagination?.totalLeads ?? 0} lead(s) across ${routerCount} hotspot(s) · ${
+              (keyItem.apiAccessMode || 'read_only') === 'read_only' ? 'Read-Only writes blocked (HTTP 403)' : 'Read+Write enabled'
+            } · Revenue/Hardware isolated (HTTP 403).`
+          : `Check status: Leads HTTP ${leadsRes.status}, Isolation HTTP ${blockedRes.status}, Write HTTP ${writeRes.status}`;
 
       setVerificationReport((prev) => ({ ...prev, [keyItem.id]: summary }));
-      showToast('Verified strict Leads-Only router-scoped Partner API key enforcement');
+      showToast('Verified partner isolation & Super Admin policy enforcement');
       fetchPartnerKeys();
     } catch {
       showToast('Failed to run live key verification');
@@ -508,26 +628,39 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
         .split(',')
         .map((s) => s.trim())
         .filter(Boolean);
+      const sponsorTags = newSponsorTagsInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
       const res = await fetch('/api/admin/partner-keys', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           companyName: newCompanyName.trim(),
           campaignName: newCampaignName.trim() || `${newCompanyName.trim()} Sponsored Wi-Fi`,
-          allowedScopes: newScopes,
+          allowedScopes: newScopes.length > 0 ? newScopes : ['*'],
           allowedRouterIds: newRouterIds,
           allowedSites: allowedSites.length > 0 ? allowedSites : ['*'],
+          allowedAccessModes: newAccessModes,
+          allowedFields: newAllowedFields,
+          apiAccessMode: newApiAccessMode,
+          adAnalyticsEnabled: newAdAnalyticsEnabled,
+          assignedAdCampaignIds: newAssignedCampaignIds,
+          assignedSponsorNames: sponsorTags.length > 0 ? sponsorTags : [newCompanyName.trim()],
           webhookUrl: newWebhookUrl.trim()
         })
       });
       const data = await res.json();
       if (data?.success) {
         setPartnerKeys(data.keys || []);
+        if (data.key?.id) setNewPortalUserPartnerId(data.key.id);
         setNewCompanyName('');
         setNewCampaignName('');
         setNewRouterIds(['*']);
         setNewWebhookUrl('');
-        showToast(`Issued REST API Key for ${data.key?.companyName}`);
+        setNewSponsorTagsInput('');
+        setNewAssignedCampaignIds([]);
+        showToast(`Issued Read-Only Partner Policy & API Key for ${data.key?.companyName}`);
       } else {
         showToast(data?.message || 'Failed to issue Partner API key');
       }
@@ -536,6 +669,95 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
     } finally {
       setIsCreatingKey(false);
     }
+  };
+
+  const handleCreatePartnerPortalUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPortalUserPartnerId || !newPortalUserEmail.trim() || newPortalUserPassword.length < 8) {
+      showToast('Select a partner policy, enter a valid email, and use an 8+ character password');
+      return;
+    }
+    setIsCreatingPortalUser(true);
+    try {
+      const res = await fetch('/api/admin/partner-portal-users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          partnerId: newPortalUserPartnerId,
+          name: newPortalUserName.trim(),
+          email: newPortalUserEmail.trim(),
+          password: newPortalUserPassword
+        })
+      });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.users)) {
+        setPartnerPortalUsers(data.users);
+        setNewPortalUserName('');
+        setNewPortalUserEmail('');
+        setNewPortalUserPassword('');
+        showToast(`Created read-only Partner Portal login for ${data.user?.email}`);
+      } else {
+        showToast(data?.message || 'Could not create partner portal login');
+      }
+    } catch {
+      showToast('Network error creating partner portal login');
+    } finally {
+      setIsCreatingPortalUser(false);
+    }
+  };
+
+  const handleTogglePortalUserStatus = async (u: PartnerPortalUserItem) => {
+    const nextStatus = u.status === 'active' ? 'suspended' : 'active';
+    try {
+      const res = await fetch(`/api/admin/partner-portal-users/${u.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus })
+      });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.users)) {
+        setPartnerPortalUsers(data.users);
+        showToast(`${u.email} ${nextStatus === 'active' ? 'reactivated' : 'suspended'}`);
+      }
+    } catch {}
+  };
+
+  const handleResetPortalUserPassword = async (userId: string) => {
+    if (resetPasswordDraft.length < 8) {
+      showToast('New password must be at least 8 characters');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/admin/partner-portal-users/${userId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: resetPasswordDraft })
+      });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.users)) {
+        setPartnerPortalUsers(data.users);
+        setResetPasswordUserId(null);
+        setResetPasswordDraft('');
+        showToast('Partner portal password updated');
+      } else {
+        showToast(data?.message || 'Failed to update password');
+      }
+    } catch {
+      showToast('Network error updating password');
+    }
+  };
+
+  const handleDeletePortalUser = async (userId: string) => {
+    try {
+      const res = await fetch(`/api/admin/partner-portal-users/${userId}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (data?.success && Array.isArray(data.users)) {
+        setPartnerPortalUsers(data.users);
+        showToast('Removed partner portal login');
+      }
+    } catch {}
   };
 
   const handleResetPartnerKeySlate = async (keyItem: PartnerApiKeyItem) => {
@@ -691,13 +913,13 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.setAttribute('href', url);
-      link.setAttribute('download', 'T-Connect Control Tower - REST API Documentation.md');
+      link.setAttribute('download', 'LENDERU_HOTSPOT_INTEGRATION_GUIDE.md');
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      showToast('Downloaded T-Connect Control Tower - REST API Documentation.md');
+      showToast('Downloaded LENDERU_HOTSPOT_INTEGRATION_GUIDE.md');
     } catch {
-      showToast('Could not download API documentation');
+      showToast('Could not download partner integration guide');
     }
   };
 
@@ -1706,7 +1928,7 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
         </div>
       )}
 
-      {/* Partner REST API & Scoped Keys Management Panel */}
+      {/* Partner REST API, Super Admin Governance & Partner Web Portal Panel */}
       {showPartnerApiPanel && (
         <div className="bg-[#0b0f19] border border-[#232d42] rounded-xl p-4 space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[#1b233a] pb-3">
@@ -1714,39 +1936,45 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
               <div className="flex items-center gap-2 flex-wrap">
                 <Lock className="w-4 h-4 text-emerald-400" />
                 <h3 className="text-sm font-extrabold text-white">
-                  T-Connect Control Tower — External Partner Lead REST API (v1)
+                  External Partner Governance &amp; API — <span className="text-[#f05e17] font-mono">hotspot.tconnect.co.ls</span>
                 </h3>
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  REST / JSON + CSV + HMAC-SHA256 WEBHOOKS
-                </span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
-                  NAME, SURNAME &amp; PLACE CONNECTED ONLY
+                  READ-ONLY DEFAULT · LEADS + AD CLICKS + WEBHOOKS
                 </span>
               </div>
               <p className="text-[11px] text-slate-400 font-mono mt-1">
-                Scoped Partner API keys (<code className="text-amber-300">tc_live_...</code>) expose <strong>ONLY Name, Surname, and Place Connected</strong> (<code className="text-cyan-300">name</code>, <code className="text-cyan-300">surname</code>, <code className="text-cyan-300">placeConnected</code>) in real time for the partner&apos;s authorized hotspot locations. Phone numbers, emails, MAC addresses, routers, and payment gateways are strictly stripped from Partner API responses.
+                Control exactly which hotspots, lead modes (Free/Paid), contact fields, and Ad Impressions &amp; Clicks external partners (e.g. LenderU) can access. Revenue amounts, M-Pesa/EcoCash refs, 16-digit OTT voucher PINs, MAC addresses, and internal IPs are permanently excluded.
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
               <button
+                type="button"
+                onClick={() => handleCopy(`${PARTNER_PUBLIC_BASE}/partner`, 'Partner Web Portal URL')}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-mono font-bold transition-colors"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>Copy Portal URL (/partner)</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleDownloadApiDocs}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-mono font-bold transition-colors"
               >
                 <FileText className="w-3.5 h-3.5" />
-                <span>Download &ldquo;T-Connect Control Tower - REST API Documentation.md&rdquo;</span>
+                <span>Download Partner Guide (.md)</span>
               </button>
             </div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            {/* Issue New Scoped Partner API Key Form */}
+            {/* Issue New Scoped Partner Policy & API Key Form */}
             <form
               onSubmit={handleCreatePartnerKey}
               className="lg:col-span-5 bg-[#121829] border border-[#1f283d] rounded-xl p-3.5 space-y-3"
             >
               <div className="text-xs font-extrabold text-white uppercase tracking-wider font-mono flex items-center justify-between">
-                <span>Issue Scoped Partner API Key</span>
-                <span className="text-[10px] text-slate-400 font-normal">Lead-Only Access</span>
+                <span>Create Partner Policy &amp; API Key</span>
+                <span className="text-[10px] text-emerald-400 font-normal">Super Admin Control</span>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1758,69 +1986,132 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                     type="text"
                     value={newCompanyName}
                     onChange={(e) => setNewCompanyName(e.target.value)}
-                    placeholder="e.g. Econet / Vodacom / Standard Bank"
+                    placeholder="e.g. LenderU"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[#0a0e17] border border-[#232d42] text-xs text-white font-mono focus:outline-none focus:border-[#f05e17]"
                   />
                 </div>
                 <div>
                   <label className="block text-[10px] font-mono text-slate-400 mb-1">
-                    Ad / Sponsor Campaign Name
+                    Sponsor Campaign Label
                   </label>
                   <input
                     type="text"
                     value={newCampaignName}
                     onChange={(e) => setNewCampaignName(e.target.value)}
-                    placeholder="e.g. Summer Stadium Promo"
+                    placeholder="e.g. LenderU Lesotho Wi-Fi"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[#0a0e17] border border-[#232d42] text-xs text-white font-mono focus:outline-none focus:border-[#f05e17]"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[10px] font-mono text-slate-400 mb-1">
-                  Authorized Hotspot Policy Scopes *
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {(['hotspot', 'community', 'park', 'bus', 'stadium'] as const).map((scopeKey) => {
-                    const active = newScopes.includes(scopeKey);
-                    return (
+              {/* Lead Source Mode + API Mode */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[10px] font-mono text-slate-400 mb-1">
+                    Lead Source Mode
+                  </label>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      { id: 'all', label: 'Free + Paid' },
+                      { id: 'free_only', label: 'Free Only' },
+                      { id: 'paid_only', label: 'Paid Only' }
+                    ] as const).map((opt) => (
                       <button
+                        key={opt.id}
                         type="button"
-                        key={scopeKey}
-                        onClick={() => handleToggleScopeChoice(scopeKey)}
-                        className={`px-2.5 py-1 rounded-md text-[10px] font-mono font-bold uppercase border transition-colors ${
-                          active
+                        onClick={() => setNewAccessModes(opt.id)}
+                        className={`px-1.5 py-1 rounded text-[10px] font-mono font-bold border transition-colors ${
+                          newAccessModes === opt.id
                             ? 'bg-[#f05e17] text-white border-[#f05e17]'
                             : 'bg-[#0a0e17] text-slate-400 border-[#232d42] hover:text-white'
                         }`}
                       >
-                        {scopeKey}
+                        {opt.label}
                       </button>
-                    );
-                  })}
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-mono text-slate-400 mb-1">
+                    API Access Mode
+                  </label>
+                  <div className="grid grid-cols-2 gap-1">
+                    {([
+                      { id: 'read_only', label: 'Read-Only' },
+                      { id: 'read_write', label: 'Read + Write' }
+                    ] as const).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setNewApiAccessMode(opt.id)}
+                        className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors ${
+                          newApiAccessMode === opt.id
+                            ? opt.id === 'read_only'
+                              ? 'bg-emerald-600 text-white border-emerald-500'
+                              : 'bg-amber-600 text-white border-amber-500'
+                            : 'bg-[#0a0e17] text-slate-400 border-[#232d42] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
+              {/* Selectable Lead Fields */}
+              <div>
+                <label className="block text-[10px] font-mono text-slate-400 mb-1">
+                  Allowed Lead Fields (Financials, Voucher PINs &amp; MAC/IPs Permanently Blocked)
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-2 rounded-lg bg-[#0a0e17] border border-[#232d42]">
+                  {([
+                    { key: 'fullName', label: 'Full Name' },
+                    { key: 'phone', label: 'Phone Number' },
+                    { key: 'email', label: 'Email' },
+                    { key: 'location', label: 'Hotspot & District' },
+                    { key: 'timestamp', label: 'Timestamp' },
+                    { key: 'accessMode', label: 'Free/Paid Label' }
+                  ] as const).map((field) => (
+                    <label
+                      key={field.key}
+                      className="flex items-center gap-1.5 text-[10px] font-mono text-slate-300 cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={newAllowedFields[field.key]}
+                        onChange={(e) =>
+                          setNewAllowedFields((prev) => ({ ...prev, [field.key]: e.target.checked }))
+                        }
+                        className="accent-[#f05e17] rounded"
+                      />
+                      <span>{field.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              {/* Hotspot / Router Scope */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-[10px] font-mono text-slate-400">
-                    Pick Routers This API Key Can See (Leads Only: Name, Phone, Email, Where Authenticated) *
+                    Authorized Hotspots (Defaults to All Adopted Hotspots)
                   </label>
                   <span className="text-[10px] font-mono text-cyan-400">
-                    {newRouterIds.includes('*') ? 'All Routers' : `${newRouterIds.length} selected`}
+                    {newRouterIds.includes('*') ? 'All Hotspots (*)' : `${newRouterIds.length} selected`}
                   </span>
                 </div>
-                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 rounded-lg bg-[#0a0e17] border border-[#232d42]">
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-2 rounded-lg bg-[#0a0e17] border border-[#232d42]">
                   <button
                     type="button"
                     onClick={() => handleToggleRouterChoice('*')}
-                    className={`px-2.5 py-1.5 rounded-md text-[10px] font-mono font-bold border transition-colors cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-md text-[10px] font-mono font-bold border transition-colors cursor-pointer ${
                       newRouterIds.includes('*')
                         ? 'bg-emerald-600 text-white border-emerald-500'
                         : 'bg-[#121829] text-slate-400 border-[#232d42] hover:text-white'
                     }`}
                   >
-                    All Adopted Routers (*)
+                    All Hotspots (*)
                   </button>
                   {adoptedRoutersList.map((rt) => {
                     const active =
@@ -1831,7 +2122,7 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                         type="button"
                         key={rt.id}
                         onClick={() => handleToggleRouterChoice(rt.id)}
-                        className={`px-2.5 py-1.5 rounded-md text-[10px] font-mono font-bold border transition-colors flex items-center gap-1.5 cursor-pointer ${
+                        className={`px-2 py-1 rounded-md text-[10px] font-mono font-bold border transition-colors flex items-center gap-1.5 cursor-pointer ${
                           active
                             ? 'bg-cyan-600 text-white border-cyan-400'
                             : 'bg-[#121829] text-slate-300 border-[#232d42] hover:text-white hover:border-cyan-500/40'
@@ -1844,23 +2135,77 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                           }`}
                         />
                         <span>{rt.name}</span>
-                        <span className="text-[9px] opacity-75">· {rt.siteName}</span>
                       </button>
                     );
                   })}
                 </div>
               </div>
 
+              {/* Ad Impressions & Clicks Analytics Governance */}
+              <div className="p-2.5 rounded-lg bg-[#0a0e17] border border-[#232d42] space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newAdAnalyticsEnabled}
+                      onChange={(e) => setNewAdAnalyticsEnabled(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <BarChart3 className="w-3 h-3 text-emerald-400" />
+                    <span>Show Ad Impressions &amp; Clicks Analytics</span>
+                  </label>
+                  <span className="text-[9px] font-mono text-slate-500">GET /api/v1/partner/ads</span>
+                </div>
+                {newAdAnalyticsEnabled && (
+                  <div className="space-y-1.5">
+                    <input
+                      type="text"
+                      value={newSponsorTagsInput}
+                      onChange={(e) => setNewSponsorTagsInput(e.target.value)}
+                      placeholder="Sponsor tag match (defaults to Company Name, e.g. LenderU)"
+                      className="w-full px-2 py-1 rounded bg-[#121829] border border-[#232d42] text-[10px] text-white font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                    {availableAdCampaigns.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {availableAdCampaigns.map((camp) => {
+                          const selected = newAssignedCampaignIds.includes(camp.id);
+                          return (
+                            <button
+                              key={camp.id}
+                              type="button"
+                              onClick={() =>
+                                setNewAssignedCampaignIds((prev) =>
+                                  prev.includes(camp.id)
+                                    ? prev.filter((id) => id !== camp.id)
+                                    : [...prev, camp.id]
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded text-[9px] font-mono border ${
+                                selected
+                                  ? 'bg-emerald-600/30 text-emerald-300 border-emerald-500'
+                                  : 'bg-[#121829] text-slate-400 border-[#232d42] hover:text-white'
+                              }`}
+                            >
+                              {camp.title} ({camp.sponsorName})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[10px] font-mono text-slate-400 mb-1">
-                    Site Filter (* for all sites in scope)
+                    Site Filter (* for all)
                   </label>
                   <input
                     type="text"
                     value={newSitesInput}
                     onChange={(e) => setNewSitesInput(e.target.value)}
-                    placeholder="* or Maseru Mall, Setsoto"
+                    placeholder="* or Maseru Mall"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[#0a0e17] border border-[#232d42] text-xs text-white font-mono focus:outline-none focus:border-[#f05e17]"
                   />
                 </div>
@@ -1872,7 +2217,7 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                     type="url"
                     value={newWebhookUrl}
                     onChange={(e) => setNewWebhookUrl(e.target.value)}
-                    placeholder="https://crm.partner.co.ls/webhooks/leads"
+                    placeholder="https://api.lenderu.co.ls/webhooks/leads"
                     className="w-full px-2.5 py-1.5 rounded-lg bg-[#0a0e17] border border-[#232d42] text-xs text-white font-mono focus:outline-none focus:border-[#f05e17]"
                   />
                 </div>
@@ -1884,41 +2229,56 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                 className="w-full py-2 rounded-lg bg-[#f05e17] hover:bg-[#d94c0b] disabled:opacity-50 text-white text-xs font-mono font-bold transition-colors flex items-center justify-center gap-1.5"
               >
                 <Key className="w-3.5 h-3.5" />
-                <span>{isCreatingKey ? 'Issuing Scoped Key...' : 'Generate Partner Lead API Key'}</span>
+                <span>{isCreatingKey ? 'Issuing Partner Policy...' : 'Generate Partner API Key & Policy'}</span>
               </button>
             </form>
 
-            {/* Active Partner API Keys & Endpoints Reference */}
+            {/* Right Column: Issued Partner Policies + Partner Web Portal Logins */}
             <div className="lg:col-span-7 space-y-3">
               <div className="bg-[#121829] border border-[#1f283d] rounded-xl p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold text-white uppercase tracking-wider font-mono">
-                    Issued Partner API Keys ({partnerKeys.length})
+                    Issued Partner Policies ({partnerKeys.length})
                   </span>
                   <span className="text-[10px] font-mono text-slate-400">
-                    Header: <code className="text-cyan-300">X-API-Key: tc_live_...</code>
+                    Endpoint Base: <code className="text-cyan-300">{PARTNER_PUBLIC_BASE}</code>
                   </span>
                 </div>
 
-                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1">
                   {partnerKeys.map((pk) => {
                     const assignedRouterIds =
                       Array.isArray(pk.allowedRouterIds) && pk.allowedRouterIds.length > 0
                         ? pk.allowedRouterIds
                         : ['*'];
                     const isAllRouters = assignedRouterIds.includes('*');
-                    const sampleCurl = isAllRouters
-                      ? `curl -s -H "X-API-Key: ${pk.apiKey}" "${window.location.origin}/api/v1/partner/leads?limit=25"`
-                      : `curl -s -H "X-API-Key: ${pk.apiKey}" "${window.location.origin}/api/v1/partner/leads?limit=25"`;
-                    const csvCurl = `curl -s -H "X-API-Key: ${pk.apiKey}" "${window.location.origin}/api/v1/partner/leads/export.csv" -o leads.csv`;
-                    const isEditingRouters = editingRoutersKeyId === pk.id;
+                    const sampleCurl = `curl -s -H "X-API-Key: ${pk.apiKey}" "${PARTNER_PUBLIC_BASE}/api/v1/partner/leads?limit=25"`;
+                    const adsCurl = `curl -s -H "X-API-Key: ${pk.apiKey}" "${PARTNER_PUBLIC_BASE}/api/v1/partner/ads"`;
+                    const csvCurl = `curl -s -H "X-API-Key: ${pk.apiKey}" "${PARTNER_PUBLIC_BASE}/api/v1/partner/leads/export.csv" -o leads.csv`;
+                    const isEditingPolicy = editingRoutersKeyId === pk.id;
+                    const modeLabel =
+                      pk.allowedAccessModes === 'free_only'
+                        ? 'Free Only'
+                        : pk.allowedAccessModes === 'paid_only'
+                        ? 'Paid Only'
+                        : 'Free + Paid';
+                    const isReadOnly = (pk.apiAccessMode || 'read_only') === 'read_only';
+                    const activeFieldLabels = [
+                      pk.allowedFields?.fullName !== false ? 'Name' : null,
+                      pk.allowedFields?.phone !== false ? 'Phone' : null,
+                      pk.allowedFields?.email !== false ? 'Email' : null,
+                      pk.allowedFields?.location !== false ? 'Location' : null,
+                      pk.allowedFields?.accessMode !== false ? 'Mode' : null,
+                      pk.allowedFields?.timestamp !== false ? 'Time' : null
+                    ].filter(Boolean);
+
                     return (
                       <div
                         key={pk.id}
                         className="p-2.5 rounded-lg bg-[#0a0e17] border border-[#232d42] flex flex-col gap-2"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span
                               className={`w-2 h-2 rounded-full ${
                                 pk.status === 'active' ? 'bg-emerald-400' : 'bg-red-400'
@@ -1928,34 +2288,32 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                             <span className="text-[10px] font-mono text-slate-400">
                               ({pk.campaignName})
                             </span>
-                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25 text-[9px] font-mono font-bold uppercase">
-                              Leads Only
+                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase border ${
+                              isReadOnly
+                                ? 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25'
+                                : 'bg-amber-500/10 text-amber-300 border-amber-500/25'
+                            }`}>
+                              {isReadOnly ? 'Read-Only' : 'Read + Write'}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[9px] font-mono">
+                              {modeLabel}
                             </span>
                           </div>
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            {isAllRouters ? (
-                              <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[9px] font-mono font-bold">
-                                All Adopted Routers
-                              </span>
-                            ) : (
-                              assignedRouterIds.map((rtKey) => (
-                                <span
-                                  key={rtKey}
-                                  className="px-1.5 py-0.5 rounded bg-[#f05e17]/15 text-[#f05e17] border border-[#f05e17]/30 text-[9px] font-mono font-bold"
-                                >
-                                  {resolveRouterDisplayLabel(rtKey)}
-                                </span>
-                              ))
-                            )}
+                            <span className="px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[9px] font-mono font-bold">
+                              {isAllRouters ? 'All Hotspots' : `${assignedRouterIds.length} Hotspot(s)`}
+                            </span>
                             <span
-                              className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px] font-mono font-bold"
+                              className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9px] font-mono font-bold tabular-nums"
                               title={`Clean Slate Baseline: ${new Date(pk.leadsResetAt || pk.createdAt).toLocaleString()}`}
                             >
                               {pk.matchedLeadsCount ?? 0} leads
                             </span>
-                            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[9px] font-mono">
-                              {pk.totalRequests || 0} calls
-                            </span>
+                            {pk.adAnalyticsEnabled !== false && (
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 text-[9px] font-mono font-bold tabular-nums">
+                                {pk.matchedAdImpressions ?? 0} views · {pk.matchedAdClicks ?? 0} clicks
+                              </span>
+                            )}
                           </div>
                         </div>
 
@@ -1968,14 +2326,14 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                               type="button"
                               onClick={() => handleOpenEditKeyRouters(pk)}
                               className={`px-2 py-0.5 rounded text-[10px] flex items-center gap-1 border transition-colors ${
-                                isEditingRouters
+                                isEditingPolicy
                                   ? 'bg-[#f05e17] text-white border-[#f05e17]'
                                   : 'bg-[#f05e17]/15 hover:bg-[#f05e17]/25 text-[#f05e17] border-[#f05e17]/40'
                               }`}
-                              title="Pick which routers this partner API key can see leads from"
+                              title="Edit hotspots, Free/Paid lead filter, allowed fields, Read-Only mode & Ad Analytics"
                             >
-                              <Wifi className="w-2.5 h-2.5" />
-                              <span>{isEditingRouters ? 'Close Picker' : 'Pick Routers'}</span>
+                              <SlidersHorizontal className="w-2.5 h-2.5" />
+                              <span>{isEditingPolicy ? 'Close Policy' : 'Edit Policy'}</span>
                             </button>
                             <button
                               type="button"
@@ -1991,48 +2349,46 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => handleCopy(sampleCurl, 'cURL command')}
+                              onClick={() => handleCopy(sampleCurl, 'Leads cURL command')}
                               className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-[10px] flex items-center gap-1"
                             >
-                              {copiedText === sampleCurl ? (
-                                <Check className="w-2.5 h-2.5 text-emerald-400" />
-                              ) : (
-                                <Copy className="w-2.5 h-2.5" />
-                              )}
-                              <span>{copiedText === sampleCurl ? 'Copied cURL!' : 'Copy cURL'}</span>
+                              <Copy className="w-2.5 h-2.5" />
+                              <span>Leads cURL</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(adsCurl, 'Ad Clicks cURL command')}
+                              className="px-2 py-0.5 rounded bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 border border-indigo-500/30 text-[10px] flex items-center gap-1"
+                            >
+                              <BarChart3 className="w-2.5 h-2.5" />
+                              <span>Ads cURL</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => handleCopy(csvCurl, 'CSV Export cURL command')}
                               className="px-2 py-0.5 rounded bg-purple-500/15 hover:bg-purple-500/25 text-purple-300 border border-purple-500/30 text-[10px] flex items-center gap-1"
-                              title="Copy cURL command for Leads-Only CSV export"
                             >
-                              {copiedText === csvCurl ? (
-                                <Check className="w-2.5 h-2.5 text-emerald-400" />
-                              ) : (
-                                <Copy className="w-2.5 h-2.5" />
-                              )}
-                              <span>{copiedText === csvCurl ? 'Copied CSV!' : 'Copy CSV cURL'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={resettingKeyId === pk.id}
-                              onClick={() => handleResetPartnerKeySlate(pk)}
-                              className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[10px] flex items-center gap-1"
-                              title="Reset this sponsor's API key to a clean slate (0 leads before right now)"
-                            >
-                              <RotateCcw className="w-2.5 h-2.5" />
-                              <span>{resettingKeyId === pk.id ? 'Resetting...' : 'Reset Slate'}</span>
+                              <Copy className="w-2.5 h-2.5" />
+                              <span>CSV cURL</span>
                             </button>
                             <button
                               type="button"
                               disabled={verifyingKeyId === pk.id}
                               onClick={() => handleVerifyKeyEnforcement(pk)}
                               className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] flex items-center gap-1"
-                              title="Run live test confirming Leads-Only fields (Name, Phone, Email, Where Authenticated) & Router Isolation"
                             >
                               <ShieldCheck className="w-2.5 h-2.5" />
-                              <span>{verifyingKeyId === pk.id ? 'Checking...' : 'Verify Leads-Only'}</span>
+                              <span>{verifyingKeyId === pk.id ? 'Checking...' : 'Verify'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={resettingKeyId === pk.id}
+                              onClick={() => handleResetPartnerKeySlate(pk)}
+                              className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[10px] flex items-center gap-1"
+                              title="Reset clean slate baseline to right now"
+                            >
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              <span>{resettingKeyId === pk.id ? '...' : 'Reset Slate'}</span>
                             </button>
                             {pk.webhookUrl && (
                               <button
@@ -2042,7 +2398,7 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                                 className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[10px] flex items-center gap-1"
                               >
                                 <Send className="w-2.5 h-2.5" />
-                                <span>{testingWebhookId === pk.id ? 'Sending...' : 'Test Webhook'}</span>
+                                <span>{testingWebhookId === pk.id ? '...' : 'Test Hook'}</span>
                               </button>
                             )}
                             <button
@@ -2085,11 +2441,12 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                           </div>
                         </div>
 
-                        {isEditingRouters && (
-                          <div className="p-2.5 rounded-lg bg-[#121829] border border-[#f05e17]/40 space-y-2">
+                        {/* Inline Super Admin Policy Editor */}
+                        {isEditingPolicy && (
+                          <div className="p-3 rounded-lg bg-[#121829] border border-[#f05e17]/40 space-y-3">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <span className="text-[10px] font-mono font-bold uppercase text-[#f05e17]">
-                                Select Routers Visible to {pk.companyName} (Leads Only)
+                                Super Admin Policy — {pk.companyName}
                               </span>
                               <div className="flex items-center gap-1.5">
                                 <button
@@ -2105,53 +2462,176 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                                   onClick={() => handleSaveKeyRouters(pk)}
                                   className="px-2.5 py-0.5 rounded bg-[#f05e17] hover:bg-[#d94c0b] disabled:opacity-50 text-white text-[10px] font-mono font-bold"
                                 >
-                                  {isSavingRoutersKey ? 'Saving...' : 'Save Routers'}
+                                  {isSavingRoutersKey ? 'Saving...' : 'Save Policy'}
                                 </button>
                               </div>
                             </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleToggleEditKeyRouter('*')}
-                                className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors ${
-                                  editingRoutersDraft.includes('*')
-                                    ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50'
-                                    : 'bg-[#0a0e17] text-slate-400 border-[#232d42] hover:border-slate-500'
-                                }`}
-                              >
-                                All Adopted Routers (*)
-                              </button>
-                              {serverAdoptedRouters.map((rt) => {
-                                const selected =
-                                  !editingRoutersDraft.includes('*') &&
-                                  editingRoutersDraft.includes(rt.id);
-                                return (
-                                  <button
-                                    key={rt.id}
-                                    type="button"
-                                    onClick={() => handleToggleEditKeyRouter(rt.id)}
-                                    className={`px-2 py-1 rounded text-[10px] font-mono font-bold border transition-colors flex items-center gap-1.5 ${
-                                      selected
-                                        ? 'bg-[#f05e17]/20 text-[#f05e17] border-[#f05e17]/60'
-                                        : 'bg-[#0a0e17] text-slate-400 border-[#232d42] hover:border-slate-500'
-                                    }`}
-                                  >
-                                    <span
-                                      className={`w-1.5 h-1.5 rounded-full ${
-                                        rt.status === 'online' ? 'bg-emerald-400' : 'bg-slate-500'
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <div>
+                                <div className="text-[10px] font-mono text-slate-400 mb-1">Lead Source Mode</div>
+                                <div className="grid grid-cols-3 gap-1">
+                                  {([
+                                    { id: 'all', label: 'Free + Paid' },
+                                    { id: 'free_only', label: 'Free Only' },
+                                    { id: 'paid_only', label: 'Paid Only' }
+                                  ] as const).map((opt) => (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => setEditingAccessModesDraft(opt.id)}
+                                      className={`px-1.5 py-1 rounded text-[10px] font-mono font-bold border ${
+                                        editingAccessModesDraft === opt.id
+                                          ? 'bg-[#f05e17] text-white border-[#f05e17]'
+                                          : 'bg-[#0a0e17] text-slate-400 border-[#232d42]'
                                       }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-[10px] font-mono text-slate-400 mb-1">API Access Mode</div>
+                                <div className="grid grid-cols-2 gap-1">
+                                  {([
+                                    { id: 'read_only', label: 'Read-Only' },
+                                    { id: 'read_write', label: 'Read + Write' }
+                                  ] as const).map((opt) => (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => setEditingApiModeDraft(opt.id)}
+                                      className={`px-2 py-1 rounded text-[10px] font-mono font-bold border ${
+                                        editingApiModeDraft === opt.id
+                                          ? 'bg-emerald-600 text-white border-emerald-500'
+                                          : 'bg-[#0a0e17] text-slate-400 border-[#232d42]'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div>
+                              <div className="text-[10px] font-mono text-slate-400 mb-1">Allowed Lead Fields</div>
+                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 p-2 rounded bg-[#0a0e17] border border-[#232d42]">
+                                {([
+                                  { key: 'fullName', label: 'Full Name' },
+                                  { key: 'phone', label: 'Phone Number' },
+                                  { key: 'email', label: 'Email' },
+                                  { key: 'location', label: 'Hotspot & District' },
+                                  { key: 'timestamp', label: 'Timestamp' },
+                                  { key: 'accessMode', label: 'Free/Paid Label' }
+                                ] as const).map((field) => (
+                                  <label
+                                    key={field.key}
+                                    className="flex items-center gap-1.5 text-[10px] font-mono text-slate-300 cursor-pointer"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={editingFieldsDraft[field.key]}
+                                      onChange={(e) =>
+                                        setEditingFieldsDraft((prev) => ({ ...prev, [field.key]: e.target.checked }))
+                                      }
+                                      className="accent-[#f05e17]"
                                     />
-                                    <span>{rt.name}</span>
-                                    {rt.siteName && rt.siteName !== rt.name && (
-                                      <span className="text-[9px] text-slate-500">({rt.siteName})</span>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                              {serverAdoptedRouters.length === 0 && (
-                                <span className="text-[10px] font-mono text-slate-500">
-                                  No adopted routers detected yet. Adopt a router to restrict this key to individual locations.
-                                </span>
+                                    <span>{field.label}</span>
+                                  </label>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div>
+                              <div className="text-[10px] font-mono text-slate-400 mb-1">Hotspots Visible to {pk.companyName}</div>
+                              <div className="flex flex-wrap gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleEditKeyRouter('*')}
+                                  className={`px-2 py-1 rounded text-[10px] font-mono font-bold border ${
+                                    editingRoutersDraft.includes('*')
+                                      ? 'bg-cyan-500/20 text-cyan-300 border-cyan-400/50'
+                                      : 'bg-[#0a0e17] text-slate-400 border-[#232d42]'
+                                  }`}
+                                >
+                                  All Hotspots (*)
+                                </button>
+                                {serverAdoptedRouters.map((rt) => {
+                                  const selected =
+                                    !editingRoutersDraft.includes('*') &&
+                                    editingRoutersDraft.includes(rt.id);
+                                  return (
+                                    <button
+                                      key={rt.id}
+                                      type="button"
+                                      onClick={() => handleToggleEditKeyRouter(rt.id)}
+                                      className={`px-2 py-1 rounded text-[10px] font-mono font-bold border flex items-center gap-1.5 ${
+                                        selected
+                                          ? 'bg-[#f05e17]/20 text-[#f05e17] border-[#f05e17]/60'
+                                          : 'bg-[#0a0e17] text-slate-400 border-[#232d42]'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`w-1.5 h-1.5 rounded-full ${
+                                          rt.status === 'online' ? 'bg-emerald-400' : 'bg-slate-500'
+                                        }`}
+                                      />
+                                      <span>{rt.name}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            <div className="p-2 rounded bg-[#0a0e17] border border-[#232d42] space-y-1.5">
+                              <label className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-slate-200 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editingAdAnalyticsDraft}
+                                  onChange={(e) => setEditingAdAnalyticsDraft(e.target.checked)}
+                                  className="accent-emerald-500"
+                                />
+                                <span>Enable Ad Impressions &amp; Clicks Analytics</span>
+                              </label>
+                              {editingAdAnalyticsDraft && (
+                                <>
+                                  <input
+                                    type="text"
+                                    value={editingSponsorTagsDraft}
+                                    onChange={(e) => setEditingSponsorTagsDraft(e.target.value)}
+                                    placeholder="Sponsor names (comma-separated, e.g. LenderU)"
+                                    className="w-full px-2 py-1 rounded bg-[#121829] border border-[#232d42] text-[10px] text-white font-mono"
+                                  />
+                                  {availableAdCampaigns.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                      {availableAdCampaigns.map((camp) => {
+                                        const selected = editingCampaignIdsDraft.includes(camp.id);
+                                        return (
+                                          <button
+                                            key={camp.id}
+                                            type="button"
+                                            onClick={() =>
+                                              setEditingCampaignIdsDraft((prev) =>
+                                                prev.includes(camp.id)
+                                                  ? prev.filter((id) => id !== camp.id)
+                                                  : [...prev, camp.id]
+                                              )
+                                            }
+                                            className={`px-2 py-0.5 rounded text-[9px] font-mono border ${
+                                              selected
+                                                ? 'bg-emerald-600/30 text-emerald-300 border-emerald-500'
+                                                : 'bg-[#121829] text-slate-400 border-[#232d42]'
+                                            }`}
+                                          >
+                                            {camp.title} ({camp.sponsorName})
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </>
                               )}
                             </div>
                           </div>
@@ -2164,67 +2644,172 @@ export const CaptivePortalLeadsView: React.FC<CaptivePortalLeadsViewProps> = ({
                           </div>
                         )}
 
-                        <div className="flex flex-wrap items-center justify-between text-[10px] font-mono text-slate-500">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-500">
                           <span>
-                            Assigned Routers:{' '}
-                            <strong className="text-slate-300">
-                              {isAllRouters
-                                ? 'All Adopted Routers'
-                                : assignedRouterIds.map(resolveRouterDisplayLabel).join(', ')}
-                            </strong>{' '}
-                            · Clean Slate Since:{' '}
-                            <strong className="text-emerald-400">
-                              {new Date(pk.leadsResetAt || pk.createdAt).toLocaleString([], {
-                                month: 'short',
-                                day: 'numeric',
-                                hour: '2-digit',
-                                minute: '2-digit'
-                              })}
-                            </strong>{' '}
+                            Fields: <strong className="text-slate-300">{activeFieldLabels.join(', ') || 'ID only'}</strong>{' '}
                             · Webhook Secret:{' '}
                             <button
                               type="button"
                               onClick={() => handleCopy(pk.webhookSecret, 'Webhook Secret')}
                               className="text-slate-300 hover:text-white inline-flex items-center gap-1 underline decoration-dotted"
-                              title="Click to copy Webhook Secret"
                             >
                               <span>{pk.webhookSecret}</span>
                               <Copy className="w-2.5 h-2.5" />
                             </button>
                           </span>
-                          <span className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopy(`${window.location.origin}/api/v1/partner/leads`, 'GET /api/v1/partner/leads URL')
-                              }
-                              className="hover:text-white inline-flex items-center gap-1"
-                              title="Copy GET leads endpoint URL"
-                            >
-                              GET <code className="text-slate-300">/api/v1/partner/leads</code>
-                              <Copy className="w-2.5 h-2.5" />
-                            </button>
-                            <span>·</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopy(
-                                  `${window.location.origin}/api/v1/partner/leads/export.csv`,
-                                  'CSV Export Endpoint URL'
-                                )
-                              }
-                              className="hover:text-white inline-flex items-center gap-1"
-                              title="Copy CSV export endpoint URL"
-                            >
-                              CSV <code className="text-slate-300">/api/v1/partner/leads/export.csv</code>
-                              <Copy className="w-2.5 h-2.5" />
-                            </button>
+                          <span className="tabular-nums text-slate-400">
+                            {pk.totalRequests || 0} API calls · {pk.rateLimitPerMinute || 60}/min
                           </span>
                         </div>
                       </div>
                     );
                   })}
+                  {partnerKeys.length === 0 && (
+                    <div className="text-center py-6 text-xs font-mono text-slate-500">
+                      No partner policies issued yet. Create one on the left (e.g. LenderU) to grant scoped read-only API &amp; Portal access.
+                    </div>
+                  )}
                 </div>
+              </div>
+
+              {/* Partner Web Portal Logins (Read-Only /partner access) */}
+              <div className="bg-[#121829] border border-[#1f283d] rounded-xl p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-cyan-400" />
+                    <span className="text-xs font-extrabold text-white uppercase tracking-wider font-mono">
+                      Read-Only Partner Portal Logins ({partnerPortalUsers.length})
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    Sign-in URL: <code className="text-cyan-300">{PARTNER_PUBLIC_BASE}/partner</code>
+                  </span>
+                </div>
+
+                <form
+                  onSubmit={handleCreatePartnerPortalUser}
+                  className="grid grid-cols-1 sm:grid-cols-12 gap-2"
+                >
+                  <select
+                    value={newPortalUserPartnerId}
+                    onChange={(e) => setNewPortalUserPartnerId(e.target.value)}
+                    className="sm:col-span-3 px-2 py-1.5 rounded-lg bg-[#0a0e17] border border-[#232d42] text-[11px] text-white font-mono focus:outline-none focus:border-cyan-500"
+                  >
+                    <option value="">Select Partner...</option>
+                    {partnerKeys.map((pk) => (
+                      <option key={pk.id} value={pk.id}>
+                        {pk.companyName}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={newPortalUserName}
+                    onChange={(e) => setNewPortalUserName(e.target.value)}
+                    placeholder="Full Name"
+                    className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-[#0a0e17] border border-[#232d42] text-[11px] text-white font-mono focus:outline-none focus:border-cyan-500"
+                  />
+                  <input
+                    type="email"
+                    value={newPortalUserEmail}
+                    onChange={(e) => setNewPortalUserEmail(e.target.value)}
+                    placeholder="team@lenderu.co.ls"
+                    className="sm:col-span-3 px-2 py-1.5 rounded-lg bg-[#0a0e17] border border-[#232d42] text-[11px] text-white font-mono focus:outline-none focus:border-cyan-500"
+                  />
+                  <input
+                    type="password"
+                    value={newPortalUserPassword}
+                    onChange={(e) => setNewPortalUserPassword(e.target.value)}
+                    placeholder="Password (8+ chars)"
+                    className="sm:col-span-2 px-2 py-1.5 rounded-lg bg-[#0a0e17] border border-[#232d42] text-[11px] text-white font-mono focus:outline-none focus:border-cyan-500"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isCreatingPortalUser || partnerKeys.length === 0}
+                    className="sm:col-span-2 px-2.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white text-[11px] font-mono font-bold transition-colors"
+                  >
+                    {isCreatingPortalUser ? 'Adding...' : 'Add Login'}
+                  </button>
+                </form>
+
+                {partnerPortalUsers.length > 0 && (
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                    {partnerPortalUsers.map((u) => (
+                      <div
+                        key={u.id}
+                        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-[#0a0e17] border border-[#232d42] text-[11px] font-mono"
+                      >
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`w-1.5 h-1.5 rounded-full ${
+                              u.status === 'active' ? 'bg-emerald-400' : 'bg-rose-400'
+                            }`}
+                          />
+                          <span className="text-white font-bold">{u.name}</span>
+                          <span className="text-slate-400">{u.email}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 text-[9px]">
+                            {u.partnerCompany}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {resetPasswordUserId === u.id ? (
+                            <>
+                              <input
+                                type="password"
+                                value={resetPasswordDraft}
+                                onChange={(e) => setResetPasswordDraft(e.target.value)}
+                                placeholder="New 8+ char pass"
+                                className="px-2 py-0.5 rounded bg-[#121829] border border-[#232d42] text-[10px] text-white w-28"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleResetPortalUserPassword(u.id)}
+                                className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px]"
+                              >
+                                Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetPasswordUserId(null);
+                                  setResetPasswordDraft('');
+                                }}
+                                className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px]"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => setResetPasswordUserId(u.id)}
+                                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px]"
+                              >
+                                Reset Pass
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePortalUserStatus(u)}
+                                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px]"
+                              >
+                                {u.status === 'active' ? 'Suspend' : 'Activate'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePortalUser(u.id)}
+                                className="p-1 rounded hover:bg-red-500/20 text-slate-500 hover:text-red-400"
+                                title="Delete portal login"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {webhookLogs.length > 0 && (

@@ -16,6 +16,7 @@ import { NetworkSecurityView } from './components/views/NetworkSecurityView';
 import { DatabaseModal } from './components/common/DatabaseModal';
 import { LoginView } from './components/auth/LoginView';
 import { StandalonePortalView } from './components/portal/StandalonePortalView';
+import { PartnerPortalView } from './components/portal/PartnerPortalView';
 import { TabPermissionsSelector } from './components/common/TabPermissionsSelector';
 import { TConnectLogo } from './components/common/TConnectLogo';
 import { Fingerprint, CheckCircle2, Eye, UserPlus, Copy, Check, PanelLeftOpen } from 'lucide-react';
@@ -32,7 +33,28 @@ import {
   getTabLabel
 } from './utils/permissions';
 
+function isPartnerPortalPathname(): boolean {
+  if (typeof window === 'undefined') return false;
+  const path = window.location.pathname.toLowerCase();
+  const params = new URLSearchParams(window.location.search);
+  return (
+    path === '/partner' ||
+    path.startsWith('/partner/') ||
+    path === '/partner-portal' ||
+    path.startsWith('/partner-portal/') ||
+    window.location.hash === '#partner' ||
+    params.get('view') === 'partner'
+  );
+}
+
 export default function App() {
+  if (isPartnerPortalPathname()) {
+    return <PartnerPortalView />;
+  }
+  return <ControlTowerApp />;
+}
+
+function ControlTowerApp() {
   const [state, setState] = useState(() => storage.getState());
   const [authSession, setAuthSession] = useState<AuthSession | null>(() => storage.getAuthSession());
   const [isRestoringSession, setIsRestoringSession] = useState<boolean>(true);

@@ -1,13 +1,31 @@
 # ==============================================================================
-# T-Connect Cloud Controller — Caddy Reverse Proxy with Automatic HTTPS
-# Replace {$DOMAIN:localhost} with your actual domain (e.g. hotspot.mycompany.co.ls)
+# T-Connect Cloud Controller — Caddy v2 Reverse Proxy (Automatic HTTPS)
+# Primary Subdomain: hotspot.tconnect.co.ls (DNS A Record -> 169.58.98.92)
 # ==============================================================================
-
-{$DOMAIN:localhost} {
+{
     # Automatic HTTPS via Let's Encrypt / ZeroSSL
+    email {$ACME_EMAIL:ops@tconnect.africa}
+}
+
+{$DOMAIN:hotspot.tconnect.co.ls} {
     encode zstd gzip
 
-    # Proxy all traffic to the Node.js / Express backend container
+    # Guard against oversized payload floods
+    request_body {
+        max_size 25MB
+    }
+
+    # Hardened Security Headers (TLS 1.3 + HSTS + No Server Banner)
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        X-Content-Type-Options "nosniff"
+        X-Frame-Options "SAMEORIGIN"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+
+    # Proxy all HTTPS traffic to the internal Node.js / Express container
     reverse_proxy app:3000 {
         header_up Host {host}
         header_up X-Real-IP {remote_host}
@@ -15,15 +33,6 @@
         header_up X-Forwarded-Proto {scheme}
     }
 
-    # Security Headers
-    header {
-        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "SAMEORIGIN"
-        Referrer-Policy "strict-origin-when-cross-origin"
-    }
-
-    # Logging
     log {
         output stdout
         format console

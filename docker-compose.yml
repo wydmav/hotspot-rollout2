@@ -8,12 +8,20 @@ services:
       dockerfile: Dockerfile
     container_name: tconnect-controller
     restart: unless-stopped
+    # NOTE: During MikroTik router transition, keep port 3000 locked at the VPS host
+    # firewall (UFW) strictly to adopted router WAN IPs & WireGuard (10.99.0.0/16).
+    # Once all routers sync over https://hotspot.tconnect.co.ls, replace `ports:` with
+    # `expose: ["3000"]` so 100% of external traffic passes exclusively through Caddy HTTPS.
     ports:
       - "3000:3000"
     environment:
       - NODE_ENV=production
       - PORT=3000
-      - DOMAIN=${DOMAIN:-app.tconnect.co.ls}
+      - TRUST_PROXY=true
+      - DOMAIN=${DOMAIN:-hotspot.tconnect.co.ls}
+      - PARTNER_PUBLIC_BASE_URL=${PARTNER_PUBLIC_BASE_URL:-https://hotspot.tconnect.co.ls}
+      - PORTAL_ORIGIN=${PORTAL_ORIGIN:-https://hotspot.tconnect.co.ls}
+      - ADMIN_ORIGIN=${ADMIN_ORIGIN:-https://hotspot.tconnect.co.ls}
       - OWNER_EMAIL=${OWNER_EMAIL:-rphooko@tconnect.africa}
       - OWNER_PASSWORD=${OWNER_PASSWORD:-}
       - ADMIN_SESSION_SECRET=${ADMIN_SESSION_SECRET:-}
@@ -41,7 +49,7 @@ services:
       - tconnect-net
 
   # ----------------------------------------------------------------------------
-  # Caddy Reverse Proxy with Automatic HTTPS
+  # Caddy Reverse Proxy with Automatic HTTPS (hotspot.tconnect.co.ls)
   # ----------------------------------------------------------------------------
   caddy:
     image: caddy:2-alpine
@@ -52,7 +60,8 @@ services:
       - "443:443"
       - "443:443/udp"
     environment:
-      - DOMAIN=${DOMAIN:-app.tconnect.co.ls}
+      - DOMAIN=${DOMAIN:-hotspot.tconnect.co.ls}
+      - ACME_EMAIL=${ACME_EMAIL:-ops@tconnect.africa}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

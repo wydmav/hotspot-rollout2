@@ -1,332 +1,151 @@
-# T-Connect Control Tower — External Partner Lead REST API Documentation
+# T-Connect Control Tower — External Partner Lead & Ad Analytics REST API Documentation
 
 - **System Name**: T-Connect Control Tower
-- **API Architecture & Protocol**: **REST API** over HTTPS / HTTP (`REST/JSON` & `RFC 4180 CSV`)
+- **Production Subdomain**: `https://hotspot.tconnect.co.ls`
+- **Partner Web Portal (Read-Only)**: `https://hotspot.tconnect.co.ls/partner`
+- **API Architecture & Protocol**: **REST API** over HTTPS (`REST/JSON` & `RFC 4180 CSV`)
 - **API Version**: `v1` (`/api/v1/partner/*`)
-- **Authentication**: Bearer Token (`Authorization: Bearer tc_live_...`) or Header (`X-API-Key: tc_live_...`)
-- **Data Isolation Model**: **Strict Lead-Only & Hotspot Policy Scoped** (Zero access to routers, billing, gateways, or system settings)
+- **Authentication**: Header (`X-API-Key: tc_live_...`) or Bearer Token (`Authorization: Bearer tc_live_...`)
+- **Access Mode**: **Strictly Read-Only by Default** (configurable per partner by T-Connect Super Admin)
+- **Data Isolation Model**: **Super Admin Governed Leads + Ad Clicks Only** (Zero access to routers, revenue amounts, voucher PINs, client MAC/IPs, or system settings)
+
+> **Partner-Specific Guide:** External partners (such as LenderU IT) can also use the standalone guide at **`LENDERU_HOTSPOT_INTEGRATION_GUIDE.md`** in the repository root or download it live via `GET https://hotspot.tconnect.co.ls/api/v1/partner/docs.md`.
 
 ---
 
 ## 1. Overview & Architecture Format
 
-The **T-Connect Control Tower Partner API** is a **RESTful HTTP/HTTPS API** designed for external advertising companies, brand sponsors, and partner teams running campaigns across T-Connect Starlink-powered Wi-Fi hotspots.
+The **T-Connect Control Tower Partner API** is a **RESTful HTTPS API** hosted at **`https://hotspot.tconnect.co.ls`** for external brand sponsors, financial partners (such as **LenderU**), and analytics teams across T-Connect Wi-Fi hotspots in Lesotho.
 
 ### Format & Standards
+
 | Capability | Protocol / Format | Content-Type |
 | :--- | :--- | :--- |
+| **Policy & Hotspot Inspection** | REST HTTP `GET` | `application/json; charset=utf-8` |
 | **Lead Retrieval & Filtering** | REST HTTP `GET` | `application/json; charset=utf-8` |
-| **External Lead Capture** | REST HTTP `POST` | `application/json; charset=utf-8` |
-| **Partner Reporting Export** | REST HTTP `GET` | `text/csv; charset=utf-8` (RFC 4180) |
+| **Partner Reporting Export** | REST HTTP `GET` | `text/csv; charset=utf-8` (RFC 4180, formula-sanitized) |
+| **Ad Impressions & Clicks Analytics** | REST HTTP `GET` | `application/json; charset=utf-8` |
 | **Real-Time Lead Push** | Outbound REST Webhook `POST` | `application/json` signed with `HMAC-SHA256` |
+| **Partner Web Portal** | Isolated Browser UI (`/partner`) | Read-only memory-only Bearer session (`tc_partner_sess.`) |
 
 ---
 
-## 2. Security & 4-Gate Lead-Only Isolation Guarantee (Clean Slate Enforcement)
+## 2. Security, Governance & Zero-Trust Isolation
 
-Every API key issued by **T-Connect Control Tower** (`tc_live_...`) is governed by a strict **4-Gate Zero-Trust Enforcement Engine**:
+Every Partner API key (`tc_live_...`) and Partner Portal login is governed in real time by the **T-Connect Super Admin** policy engine:
 
-1. **Gate 0 — Clean-Slate Timestamp Isolation (`leadsResetAt` / `createdAt`)**: Whenever a new Sponsor API key is generated, it starts from a **clean slate (`0` historical leads)**. The API key only returns leads captured at or after the key's issuance timestamp (`createdAt`) or its latest admin slate reset (`leadsResetAt`). Administrators can also reset an individual sponsor's slate or reset leads per policy scope at any time from the Control Tower dashboard.
-2. **Gate 1 — Applied Hotspot Policy Verification (`allowedScopes`)**: Each Partner API key is explicitly bound to one or more **Applied Hotspot Policies** (`hotspot`, `community`, `park`, `bus`, `stadium`) and verifies that lead capture is active on that policy. Requests for any other policy scope return `403 FORBIDDEN_POLICY_SCOPE`.
-3. **Gate 2 — Adopted Router Verification (`allowedRouterIds` & `allowedSites`)**: Each Partner API key is scoped either to **All Adopted Routers** running the sponsor's applied policy (`*`) or to specific **Adopted MikroTik Routers** assigned to that sponsor. Leads are only returned or pushed via webhook if they originated on the sponsor's authorized adopted routers with the applied policy (`adoptedRouterVerified: true`).
-4. **Gate 3 — Strict Lead-Only Endpoint & Payload Sanitization**:
-   - Partner API keys can **only** access `/api/v1/partner/*` endpoints. Any attempt to use a Partner API key against internal dashboard routes (`/api/devices`, `/api/gateways`, `/api/vouchers`, `/api/portal/config`, etc.) is immediately rejected with `403 Forbidden (FORBIDDEN_PARTNER_KEY_SCOPE)`.
-   - Responses return verified subscriber lead fields (`firstName`, `lastName`, `fullName`, `countryCode`, `phone`, `fullPhone`, `email`, `hotspotPolicyScope`, `siteName`, `sponsorCampaign`, `adoptedRouterVerified`, `capturedAt`) while **strictly stripping** all internal network and billing data (client MAC addresses, internal DHCP IPs, MikroTik router IDs/WireGuard IPs, voucher codes, and payment gateway references).
-5. **Cross-Origin (`CORS`) Ready for External Teams**: All `/api/v1/partner/*` endpoints include `Access-Control-Allow-Origin: *` and `Access-Control-Allow-Headers: Content-Type, X-API-Key, Authorization` so external partner servers, CRM integrations, and analytics pipelines can connect from any domain.
+1. **Gate 0 — Clean-Slate Timestamp Isolation (`leadsResetAt` / `createdAt`)**: New partner keys start from a clean slate or their configured baseline.
+2. **Gate 1 — Hotspot / Router Scope (`allowedRouterIds` & `allowedScopes`)**: Defaults to **All Adopted Hotspots (`*`)**, and can be narrowed by T-Connect Super Admin to specific adopted MikroTik routers, sites, or verticals at any time.
+3. **Gate 2 — Lead Source Mode (`allowedAccessModes`)**: Super Admin chooses `all` (**Free + Paid**, default), `free_only`, or `paid_only`.
+4. **Gate 3 — Selectable Lead Field Projection (`allowedFields`)**: Super Admin toggles `fullName`, `phone`, `email`, `location`, `accessMode` (label only: `"Free Wi-Fi"` or `"Paid Pass"`), and `timestamp`.
+5. **Permanent Exclusions**: Commercial revenue amounts, prices, M-Pesa/EcoCash/Khetsi transaction refs, 16-digit OTT voucher PINs, client MAC addresses, internal DHCP/WireGuard IPs, and router credentials are **permanently blocked** on all partner routes.
+6. **Strict Read-Only Default (`apiAccessMode: 'read_only'`)**: `POST /api/v1/partner/leads` returns `HTTP 403 PARTNER_READ_ONLY` unless explicitly changed to `read_write` by the Super Admin.
+7. **Endpoint Isolation**: Using a `tc_live_...` API key or `tc_partner_sess.` portal session against any internal route (`/api/devices`, `/api/gateways`, `/api/vouchers`, `/api/admin/*`) immediately returns `HTTP 403`.
+8. **Per-Key Rate Limiting**: Defaults to `60 requests / minute` per key (`X-RateLimit-Limit`, `X-RateLimit-Remaining`, `HTTP 429` + `Retry-After`).
 
 ---
 
 ## 3. Authentication
 
-Include your Partner API Key in every request using either the `X-API-Key` header (recommended) or the standard `Authorization: Bearer` header:
+Send your Partner API key in `X-API-Key` (recommended) or `Authorization: Bearer`:
 
 ```http
 X-API-Key: tc_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c
 Accept: application/json
 ```
 
-Or via Bearer token:
-
-```http
-Authorization: Bearer tc_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c
-Accept: application/json
-```
-
-### Authentication Error Responses
-- `401 Unauthorized`: Missing API key header.
-- `403 Forbidden`: Invalid, revoked, or out-of-scope Partner API key.
-
 ---
 
-## 4. Hotspot Policy Scopes
+## 4. REST API Endpoints (`https://hotspot.tconnect.co.ls`)
 
-T-Connect Control Tower categorizes hotspots into five operational policies. Each Partner API key is authorized for one or more of the following policy scopes:
+### 4.1 Inspect Authorized Policy & Hotspots
 
-| Policy Scope ID | Policy Label | Typical Deployment & Ad Policy Context |
-| :--- | :--- | :--- |
-| `hotspot` | **Public Wi-Fi Hotspots** | Retail hubs, commercial centers, cafes, and town squares with high daily footfall. |
-| `community` | **Community & Village Mesh** | Residential and peri-urban community Starlink distribution nodes. |
-| `park` | **Public Parks & Recreation** | Outdoor leisure zones, tourism sites, and civic plazas. |
-| `bus` | **Transit & Fleet Mobility** | Intercity buses, commuter taxis, and transport terminals. |
-| `stadium` | **Stadiums & Event Arenas** | High-density sports venues, concerts, and national events with sponsor takeovers. |
+`GET https://hotspot.tconnect.co.ls/api/v1/partner/policies`
 
----
+Returns your assigned hotspots, `apiAccessMode`, `allowedAccessModes`, `allowedFields`, `adAnalyticsEnabled`, `rateLimitPerMinute`, and `exposedLeadFields`.
 
-## 5. REST API Endpoints
-
-### 5.1 Get Authorized Hotspot Policies & Campaign Metadata
-Returns the hotspot policy scopes, sites, and active ad policy configuration assigned to your Partner API key.
-
-- **Endpoint**: `GET /api/v1/partner/policies`
-- **Authentication**: Required (`X-API-Key` or `Authorization: Bearer`)
-
-#### Example Request
 ```bash
-curl -X GET "https://your-control-tower-domain.com/api/v1/partner/policies" \
-  -H "X-API-Key: tc_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c"
-```
-
-#### Example Response (`200 OK`)
-```json
-{
-  "success": true,
-  "system": "T-Connect Control Tower",
-  "apiFormat": "REST/JSON",
-  "partner": {
-    "id": "pk_alliance_ls",
-    "companyName": "Alliance Insurance Lesotho",
-    "campaignName": "Hotspot & Stadium Sponsor Campaign",
-    "allowedScopes": ["hotspot", "stadium"],
-    "allowedSites": ["*"],
-    "permissions": ["leads:read", "leads:write", "leads:export"]
-  },
-  "policies": [
-    {
-      "scope": "hotspot",
-      "brandTitle": "T-CONNECT",
-      "tagline": "STARLINK HIGH-SPEED",
-      "allowFreeAccess": true,
-      "collectName": true,
-      "collectPhone": true,
-      "collectEmail": true,
-      "termsEnabled": true,
-      "adPolicy": {
-        "postAuthAdEnabled": true,
-        "retriggerEveryHours": 3,
-        "retriggerEveryGb": 2
-      }
-    }
-  ]
-}
+curl -s \
+  -H "X-API-Key: tc_live_YOUR_API_KEY" \
+  "https://hotspot.tconnect.co.ls/api/v1/partner/policies"
 ```
 
 ---
 
-### 5.2 Retrieve Captured Leads (Filtered & Paginated)
-Returns verified subscriber leads captured across the hotspot policies authorized for your API key.
+### 4.2 Retrieve Captured Leads (JSON)
 
-- **Endpoint**: `GET /api/v1/partner/leads`
-- **Authentication**: Required (`X-API-Key` or `Authorization: Bearer`)
+`GET https://hotspot.tconnect.co.ls/api/v1/partner/leads`
 
 #### Query Parameters
+
 | Parameter | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `scope` | `string` | All allowed | Filter by a specific hotspot policy (`hotspot`, `community`, `park`, `bus`, `stadium`). Must be in your key's `allowedScopes`. |
-| `site` | `string` | All allowed | Case-insensitive filter by Hotspot Site Name (e.g., `Maseru Central`). |
-| `country_code` | `string` | All | Filter by subscriber country dialing code (`+266` for Lesotho, `+27` for South Africa). |
-| `search` | `string` | None | Search across subscriber name, phone number, or email address. |
-| `since` | `ISO 8601` | None | Return leads captured on or after this timestamp (e.g., `2026-10-01T00:00:00Z`). |
-| `until` | `ISO 8601` | None | Return leads captured on or before this timestamp. |
-| `page` | `integer` | `1` | Page number for pagination (1-indexed). |
-| `limit` | `integer` | `50` | Number of records per page (min `1`, max `500`). |
+| `page` | integer | `1` | Page number (1-indexed) |
+| `limit` | integer | `50` | Records per page (`1`–`200`) |
+| `router` / `routerId` | string | All assigned | Filter by router ID or name |
+| `site` | string | All assigned | Case-insensitive venue/site filter |
+| `district` | string | All | Lesotho district filter |
+| `search` | string | None | Search across allowed lead fields |
+| `since` / `until` | ISO-8601 | None | Time window filter |
 
-#### Example Request
 ```bash
-curl -X GET "https://your-control-tower-domain.com/api/v1/partner/leads?scope=hotspot&country_code=%2B266&page=1&limit=25" \
-  -H "X-API-Key: tc_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c"
-```
-
-#### Example Response (`200 OK`)
-```json
-{
-  "success": true,
-  "system": "T-Connect Control Tower",
-  "apiFormat": "REST/JSON",
-  "scopeIsolation": {
-    "companyName": "Alliance Insurance Lesotho",
-    "authorizedPolicies": ["hotspot", "stadium"]
-  },
-  "pagination": {
-    "page": 1,
-    "limit": 25,
-    "totalLeads": 142,
-    "totalPages": 6,
-    "hasMore": true
-  },
-  "leads": [
-    {
-      "leadId": "lead_guest_1761638400123",
-      "firstName": "Thabo",
-      "lastName": "Moshoeshoe",
-      "fullName": "Thabo Moshoeshoe",
-      "countryCode": "+266",
-      "phone": "58123456",
-      "fullPhone": "+266 58123456",
-      "email": "thabo.m@example.co.ls",
-      "hotspotPolicyScope": "hotspot",
-      "siteName": "T-Connect Hotspot",
-      "connectionMode": "free",
-      "sponsorCampaign": "Alliance Insurance Lesotho",
-      "termsAccepted": true,
-      "roamedSites": ["T-Connect Hotspot"],
-      "capturedAt": "2026-10-28T08:30:12.410Z"
-    }
-  ]
-}
+curl -s \
+  -H "X-API-Key: tc_live_YOUR_API_KEY" \
+  "https://hotspot.tconnect.co.ls/api/v1/partner/leads?page=1&limit=50"
 ```
 
 ---
 
-### 5.3 Capture & Push New Lead from External Partner Portal
-Allows external partner landing pages, co-branded microsites, or third-party promotional forms to push a verified subscriber lead directly into **T-Connect Control Tower**.
+### 4.3 Export Leads as CSV (RFC 4180 + Formula-Sanitized)
 
-- **Endpoint**: `POST /api/v1/partner/leads`
-- **Authentication**: Required (`X-API-Key` or `Authorization: Bearer`)
-- **Content-Type**: `application/json`
+`GET https://hotspot.tconnect.co.ls/api/v1/partner/leads/export.csv`
 
-#### Request Body Schema
-| Field | Type | Required | Description |
-| :--- | :--- | :--- | :--- |
-| `firstName` | `string` | Yes | Subscriber's first name (min 2 characters). |
-| `lastName` | `string` | Yes | Subscriber's surname / last name (min 2 characters). |
-| `countryCode` | `string` | No | Dialing prefix (`+266` default, or `+27`). |
-| `phone` | `string` | Yes | Mobile number digits (8 digits for `+266`, 9–10 digits for `+27`). |
-| `email` | `string` | Yes | Validated subscriber email address. |
-| `scope` | `string` | No | Target hotspot policy scope (defaults to your key's primary allowed scope). |
-| `siteName` | `string` | No | Hotspot site or campaign landing page name. |
-| `campaignRef` | `string` | No | Optional external ad campaign or creative identifier. |
-| `termsAccepted` | `boolean` | Yes | Must be `true` to confirm subscriber consent to T&Cs. |
+Columns dynamically match your Super Admin `allowedFields` policy, with spreadsheet formula-injection neutralization (`=`, `+`, `-`, `@`).
 
-#### Example Request
 ```bash
-curl -X POST "https://your-control-tower-domain.com/api/v1/partner/leads" \
-  -H "X-API-Key: tc_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "firstName": "Palesa",
-    "lastName": "Lekhanya",
-    "countryCode": "+266",
-    "phone": "58901234",
-    "email": "palesa.lekhanya@gmail.com",
-    "scope": "stadium",
-    "siteName": "Setsoto Stadium Fan Zone",
-    "campaignRef": "ALLIANCE-MOTOR-2026",
-    "termsAccepted": true
-  }'
-```
-
-#### Example Response (`201 Created`)
-```json
-{
-  "success": true,
-  "system": "T-Connect Control Tower",
-  "message": "Lead captured and synchronized with T-Connect Control Tower.",
-  "lead": {
-    "leadId": "lead_ext_1761639100999",
-    "firstName": "Palesa",
-    "lastName": "Lekhanya",
-    "fullName": "Palesa Lekhanya",
-    "countryCode": "+266",
-    "phone": "58901234",
-    "fullPhone": "+266 58901234",
-    "email": "palesa.lekhanya@gmail.com",
-    "hotspotPolicyScope": "stadium",
-    "siteName": "Setsoto Stadium Fan Zone",
-    "connectionMode": "partner_api",
-    "sponsorCampaign": "ALLIANCE-MOTOR-2026",
-    "termsAccepted": true,
-    "roamedSites": ["Setsoto Stadium Fan Zone"],
-    "capturedAt": "2026-10-28T08:45:00.999Z"
-  }
-}
-```
-
----
-
-### 5.4 Export Scoped Leads as CSV
-Streams a standards-compliant RFC 4180 CSV file containing all leads matching your Partner API key's policy scopes and optional filter parameters (`scope`, `site`, `country_code`, `since`, `until`).
-
-- **Endpoint**: `GET /api/v1/partner/leads/export.csv`
-- **Authentication**: Required (`X-API-Key` or `Authorization: Bearer`)
-
-#### Example Request
-```bash
-curl -X GET "https://your-control-tower-domain.com/api/v1/partner/leads/export.csv?scope=hotspot" \
-  -H "X-API-Key: tc_live_9f8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c" \
+curl -s \
+  -H "X-API-Key: tc_live_YOUR_API_KEY" \
+  "https://hotspot.tconnect.co.ls/api/v1/partner/leads/export.csv" \
   -o tconnect_partner_leads.csv
 ```
 
-#### CSV Columns Returned
-```csv
-Lead ID,First Name,Last Name,Full Name,Country Code,Phone Number,Full Phone,Email Address,Hotspot Policy Scope,Site Name,Sponsor Campaign,Connection Mode,Terms Accepted,Captured At
+---
+
+### 4.4 Retrieve Live Ad Impressions & Clicks Analytics
+
+`GET https://hotspot.tconnect.co.ls/api/v1/partner/ads`
+
+Returns real-time impressions, verified clicks, Click-Through Rate (`ctrPercent`), per-slide metrics, top hotspot venues, 14-day daily totals, and recent click events strictly for campaigns assigned to your partner account.
+
+```bash
+curl -s \
+  -H "X-API-Key: tc_live_YOUR_API_KEY" \
+  "https://hotspot.tconnect.co.ls/api/v1/partner/ads"
 ```
+
+Returns `HTTP 403 AD_ANALYTICS_DISABLED` if disabled on the partner policy.
 
 ---
 
-## 6. Real-Time Webhook Push Specification
+### 4.5 Submit External Lead (Disabled by Default — `read_write` Only)
 
-When a Partner API key is configured with a **Webhook URL** in T-Connect Control Tower, the server automatically dispatches an HTTP `POST` webhook in real time whenever a subscriber authenticates on a matching hotspot policy (`hotspot`, `community`, `park`, `bus`, `stadium`).
+`POST https://hotspot.tconnect.co.ls/api/v1/partner/leads`
 
-### Webhook Headers
-| Header | Description |
-| :--- | :--- |
-| `Content-Type` | `application/json` |
-| `User-Agent` | `T-Connect-Control-Tower-Webhook/1.0` |
-| `X-TConnect-Event` | `lead.captured` or `lead.test` |
-| `X-TConnect-Delivery` | Unique delivery ID (`whd_...`) |
-| `X-TConnect-Signature` | `sha256=<hex_hmac_digest>` computed over the raw JSON body using your key's `webhookSecret`. |
+Returns `HTTP 403 PARTNER_READ_ONLY` by default. Only enabled if T-Connect Super Admin explicitly switches the key to `read_write`.
 
-### Webhook Payload Example
-```json
-{
-  "event": "lead.captured",
-  "system": "T-Connect Control Tower",
-  "apiFormat": "REST/JSON",
-  "deliveryId": "whd_1761639500112",
-  "timestamp": "2026-10-28T08:51:40.112Z",
-  "partner": {
-    "id": "pk_alliance_ls",
-    "companyName": "Alliance Insurance Lesotho"
-  },
-  "policy": {
-    "scope": "hotspot",
-    "siteName": "T-Connect Hotspot"
-  },
-  "lead": {
-    "leadId": "lead_guest_1761639500110",
-    "firstName": "Kekeletso",
-    "lastName": "Majoro",
-    "fullName": "Kekeletso Majoro",
-    "countryCode": "+266",
-    "phone": "62112233",
-    "fullPhone": "+266 62112233",
-    "email": "kekeletso@tconnect.co.ls",
-    "hotspotPolicyScope": "hotspot",
-    "siteName": "T-Connect Hotspot",
-    "connectionMode": "free",
-    "sponsorCampaign": "Alliance Insurance Lesotho",
-    "termsAccepted": true,
-    "capturedAt": "2026-10-28T08:51:40.110Z"
-  }
-}
-```
+---
 
-### Verifying the Webhook Signature (Node.js / TypeScript Example)
+## 5. Real-Time Webhooks (`lead.captured`)
+
+When configured with a `webhookUrl`, T-Connect sends an HTTPS `POST` request signed with `HMAC-SHA256` (`X-TConnect-Signature`) using your `whsec_...` secret, with up to **3 automatic retry attempts** on network or `5xx` errors. Payloads include only the Super Admin-authorized lead fields.
+
 ```typescript
 import crypto from 'crypto';
 
-export function verifyTConnectWebhook(rawBody: string, signatureHeader: string, webhookSecret: string): boolean {
-  const expected = 'sha256=' + crypto.createHmac('sha256', webhookSecret).update(rawBody, 'utf8').digest('hex');
-  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signatureHeader || ''));
+export function verifyTConnectWebhook(rawBody: Buffer | string, signatureHeader: string, webhookSecret: string): boolean {
+  const expected = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
+  const provided = String(signatureHeader || '').replace(/^sha256=/i, '').trim();
+  if (expected.length !== provided.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(provided, 'utf8'));
 }
 ```

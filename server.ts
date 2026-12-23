@@ -754,6 +754,11 @@ function verifyWebhookHmacHeader(req: Request, secret: string): { present: boole
   };
 }
 
+// Trust reverse proxy headers (Caddy / Nginx) when TRUST_PROXY is enabled or running behind Caddy
+if (process.env.TRUST_PROXY !== 'false') {
+  app.set('trust proxy', 1);
+}
+
 // Security headers & scoped body size limits (2MB global; 60MB strictly on upload routes)
 app.use((_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -786,6 +791,7 @@ const PUBLIC_CORS_PREFIXES = [
   '/api/portal/router-login',
   '/api/portal/router-alogin',
   '/api/portal/video-ad',
+  '/api/portal/ad-event',
   '/api/portal/cna-close',
   '/api/portal/media-proxy',
   '/api/portal/guest-connect',
@@ -1216,7 +1222,17 @@ app.use('/api', (req: Request, res: Response, next) => {
       error: {
         code: 'FORBIDDEN_PARTNER_KEY_SCOPE',
         message:
-          'Partner API keys are strictly isolated to /api/v1/partner/* lead endpoints and cannot access routers, payment gateways, vouchers, or internal telemetry.'
+          'Partner API keys are strictly isolated to /api/v1/partner/* endpoints and cannot access routers, payment gateways, vouchers, or internal telemetry.'
+      }
+    });
+  }
+  if (bearerToken.startsWith('tc_partner_sess.') && !req.path.startsWith('/partner-portal')) {
+    return res.status(403).json({
+      success: false,
+      error: {
+        code: 'FORBIDDEN_PARTNER_PORTAL_SCOPE',
+        message:
+          'Partner Portal accounts are strictly isolated to /api/partner-portal/* read-only endpoints and cannot access internal T-Connect routes.'
       }
     });
   }
@@ -2948,20 +2964,24 @@ function compileVideoAdHtml(host: string, protocol: string, scope = 'hotspot', _
     defaultLib[0];
 
   const rawSlides = Array.isArray(chosenAd?.slides) && chosenAd.slides.length > 0
-    ? chosenAd.slides.map((s: any) => ({
+    ? chosenAd.slides.map((s: any, idx: number) => ({
+        id: String(s.id || `slide_${idx + 1}`),
         imageUrl: resolveServerWalledGardenMediaUrl(
           String(s.imageUrl || ''),
           baseUrl,
-          chosenAd.sponsorName || 'T-Connect Partner',
+          String(s.sponsorName || chosenAd.sponsorName || 'T-Connect Partner'),
           String(s.caption || chosenAd.headline || '')
         ),
         redirectUrl: String(s.redirectUrl || chosenAd.destinationUrl || ''),
-        caption: String(s.caption || '')
+        caption: String(s.caption || ''),
+        sponsorName: String(s.sponsorName || chosenAd.sponsorName || 'T-Connect Partner')
       }))
-    : defaultLib[0].slides.map((s: any) => ({
+    : defaultLib[0].slides.map((s: any, idx: number) => ({
+        id: String(s.id || `slide_${idx + 1}`),
         imageUrl: resolveServerWalledGardenMediaUrl(s.imageUrl, baseUrl, 'T-Connect Partner', s.caption),
         redirectUrl: s.redirectUrl,
-        caption: s.caption
+        caption: s.caption,
+        sponsorName: String((s as any).sponsorName || chosenAd?.sponsorName || 'T-Connect Partner')
       }));
 
   // Pick a random slide on every post-auth load so the guest sees a random uploaded ad picture while authenticating
@@ -2969,6 +2989,13 @@ function compileVideoAdHtml(host: string, protocol: string, scope = 'hotspot', _
     ? Math.floor(Math.random() * rawSlides.length)
     : 0;
   const defaultDest = String(chosenAd?.destinationUrl || '');
+  const adCampaignMeta = {
+    campaignId: String(chosenAd?.id || 'carousel_tconnect_offers'),
+    campaignTitle: String(chosenAd?.title || chosenAd?.headline || 'T-Connect Partner Ad'),
+    sponsorName: String(chosenAd?.sponsorName || 'T-Connect Partner'),
+    scope: String(scope || 'hotspot'),
+    adEventUrl: `${baseUrl}/api/portal/ad-event`
+  };
 
   const slidesTrackHtml = rawSlides.map((s: any, idx: number) => `
     <div class="slide-frame" data-idx="${idx}">
@@ -3031,13 +3058,48 @@ function compileVideoAdHtml(host: string, protocol: string, scope = 'hotspot', _
   var defaultDest = ${safeJsJson(defaultDest)};
   var proceedMode = ${safeJsJson(proceedActionMode)};
   var cnaCloseUrl = ${safeJsJson(cnaCloseUrl)};
+  var adMeta = ${safeJsJson(adCampaignMeta)};
+  var seenImpressions = {};
   var touchStartX = 0;
   var touchDragged = false;
+
+  function trackAdEvent(eventType, targetUrl) {
+    try {
+      var activeSlide = (slides.length > 0 && slides[slideIdx]) ? slides[slideIdx] : null;
+      if (eventType === 'impression') {
+        var key = String(slideIdx);
+        if (seenImpressions[key]) return;
+        seenImpressions[key] = true;
+      }
+      var payload = JSON.stringify({
+        type: eventType,
+        campaignId: adMeta.campaignId,
+        campaignTitle: adMeta.campaignTitle,
+        slideId: activeSlide ? activeSlide.id : 'slide_1',
+        slideTitle: activeSlide ? (activeSlide.caption || adMeta.campaignTitle) : adMeta.campaignTitle,
+        sponsorName: (activeSlide && activeSlide.sponsorName) ? activeSlide.sponsorName : adMeta.sponsorName,
+        scope: adMeta.scope,
+        targetUrl: targetUrl || ''
+      });
+      if (navigator.sendBeacon) {
+        var blob = new Blob([payload], { type: 'application/json' });
+        navigator.sendBeacon(adMeta.adEventUrl, blob);
+      } else if (window.fetch) {
+        fetch(adMeta.adEventUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: payload,
+          keepalive: true
+        }).catch(function(){});
+      }
+    } catch (e) {}
+  }
 
   function renderSlide() {
     if (!slides.length) return;
     var track = document.getElementById('carouselTrack');
     if (track) track.style.transform = 'translateX(-' + (slideIdx * 100) + '%)';
+    trackAdEvent('impression', '');
   }
 
   function nextSlide() {
@@ -3051,6 +3113,9 @@ function compileVideoAdHtml(host: string, protocol: string, scope = 'hotspot', _
     slideIdx = (slideIdx - 1 + slides.length) % slides.length;
     renderSlide();
   }
+
+  // Record initial impression when ad slide renders
+  trackAdEvent('impression', '');
 
   var stage = document.getElementById('adStage');
   if (stage) {
@@ -3083,7 +3148,10 @@ function compileVideoAdHtml(host: string, protocol: string, scope = 'hotspot', _
     }
     var url = getActiveCampaignUrl();
     if (url && /^https?:\\/\\//i.test(url)) {
-      window.location.href = url;
+      trackAdEvent('click', url);
+      setTimeout(function() { window.location.href = url; }, 60);
+    } else {
+      trackAdEvent('click', '');
     }
   }
 
@@ -3094,7 +3162,8 @@ function compileVideoAdHtml(host: string, protocol: string, scope = 'hotspot', _
     }
     var campaignUrl = getActiveCampaignUrl();
     if (proceedMode === 'open_campaign_url' && campaignUrl && /^https?:\\/\\//i.test(campaignUrl)) {
-      window.location.href = campaignUrl;
+      trackAdEvent('click', campaignUrl);
+      setTimeout(function() { window.location.href = campaignUrl; }, 60);
       return false;
     }
     try { window.close(); } catch (err) {}
@@ -3133,6 +3202,96 @@ app.get(['/api/portal/video-ad.html', '/api/portal/video-ad/:scopeFile'], (req: 
   res.send(html);
 });
 
+// Real-Time Ad Impression & Click Telemetry Beacon (Post-Login Hotspot Ad Carousel)
+const adEventIpRateWindow = new Map<string, { count: number; resetAt: number }>();
+app.post('/api/portal/ad-event', (req: Request, res: Response) => {
+  const ip = String(req.ip || req.socket?.remoteAddress || 'unknown');
+  const nowMs = Date.now();
+  const bucket = adEventIpRateWindow.get(ip);
+  if (!bucket || nowMs > bucket.resetAt) {
+    adEventIpRateWindow.set(ip, { count: 1, resetAt: nowMs + 60_000 });
+  } else {
+    bucket.count += 1;
+    if (bucket.count > 120) {
+      return res.status(429).json({ success: false, message: 'Rate limit exceeded for ad telemetry.' });
+    }
+  }
+
+  const body = req.body || {};
+  const eventType = String(body.type || '').toLowerCase();
+  if (eventType !== 'impression' && eventType !== 'click') {
+    return res.status(400).json({ success: false, message: 'Invalid ad event type.' });
+  }
+
+  const campaignId = String(body.campaignId || 'carousel_tconnect_offers').trim().slice(0, 120);
+  const campaignTitle = String(body.campaignTitle || 'Hotspot Ad Campaign').trim().slice(0, 180);
+  const slideId = String(body.slideId || 'slide_1').trim().slice(0, 120);
+  const slideTitle = String(body.slideTitle || campaignTitle).trim().slice(0, 180);
+  const sponsorName = String(body.sponsorName || 'T-Connect Partner').trim().slice(0, 120);
+  const scope = String(body.scope || 'hotspot').trim().toLowerCase().slice(0, 40);
+  const rawTargetUrl = String(body.targetUrl || '').trim();
+  const safeTargetUrl = /^https?:\/\//i.test(rawTargetUrl) ? rawTargetUrl.slice(0, 500) : '';
+  const routerCtx = resolveAdoptedRouterForLead({
+    routerId: body.routerId,
+    routerName: body.routerName,
+    siteName: body.siteName,
+    scope
+  });
+
+  // Update persisted campaign counters in serverStore.sponsorAd.videoLibrary
+  const lib = Array.isArray(serverStore.sponsorAd?.videoLibrary)
+    ? serverStore.sponsorAd.videoLibrary
+    : [];
+  const matchedCampaign =
+    lib.find((c: any) => String(c.id || '') === campaignId) ||
+    lib.find((c: any) => String(c.sponsorName || '').toLowerCase() === sponsorName.toLowerCase());
+  if (matchedCampaign) {
+    if (eventType === 'impression') {
+      matchedCampaign.impressions = (Number(matchedCampaign.impressions) || 0) + 1;
+    } else {
+      matchedCampaign.clicks = (Number(matchedCampaign.clicks) || 0) + 1;
+    }
+    if (Array.isArray(matchedCampaign.slides)) {
+      const matchedSlide = matchedCampaign.slides.find(
+        (s: any, idx: number) => String(s.id || `slide_${idx + 1}`) === slideId
+      );
+      if (matchedSlide) {
+        if (eventType === 'impression') {
+          matchedSlide.impressions = (Number(matchedSlide.impressions) || 0) + 1;
+        } else {
+          matchedSlide.clicks = (Number(matchedSlide.clicks) || 0) + 1;
+        }
+      }
+    }
+  }
+
+  if (!Array.isArray(serverStore.adAnalyticsEvents)) {
+    serverStore.adAnalyticsEvents = [];
+  }
+  const nowIso = new Date().toISOString();
+  serverStore.adAnalyticsEvents.unshift({
+    id: `adev_${nowMs}_${crypto.randomBytes(3).toString('hex')}`,
+    type: eventType,
+    campaignId,
+    campaignTitle: matchedCampaign?.title || campaignTitle,
+    slideId,
+    slideTitle,
+    sponsorName: matchedCampaign?.sponsorName || sponsorName,
+    scope,
+    siteName: String(body.siteName || routerCtx.siteName || 'T-Connect Hotspot'),
+    routerId: String(body.routerId || routerCtx.routerId || ''),
+    routerName: String(body.routerName || routerCtx.routerName || ''),
+    targetUrl: safeTargetUrl || undefined,
+    timestamp: nowIso
+  });
+  if (serverStore.adAnalyticsEvents.length > 5000) {
+    serverStore.adAnalyticsEvents.length = 5000;
+  }
+  saveServerPortalStore(serverStore);
+
+  res.status(202).json({ success: true, recorded: eventType, timestamp: nowIso });
+});
+
 // Persistent Server Store for Gateways, Vouchers, Redeemed OTT PINs, Guest Events, and Video Ads
 // Stored in /app/data/server-portal-store.json (Docker volume) so container rebuilds never wipe credentials or redeemed PINs
 const serverStoreFilePath = path.resolve(persistentDataDir, 'server-portal-store.json');
@@ -3154,6 +3313,15 @@ function isMaskedSecretInput(candidate?: string): boolean {
   return !clean || clean.includes('••••') || clean.startsWith('<PAYLESOTHO');
 }
 
+interface PartnerAllowedFields {
+  fullName: boolean;
+  phone: boolean;
+  email: boolean;
+  location: boolean;
+  timestamp: boolean;
+  accessMode: boolean;
+}
+
 interface PartnerApiKeyRecord {
   id: string;
   companyName: string;
@@ -3162,6 +3330,13 @@ interface PartnerApiKeyRecord {
   allowedScopes: string[];
   allowedRouterIds?: string[];
   allowedSites: string[];
+  allowedAccessModes?: 'all' | 'free_only' | 'paid_only';
+  allowedFields?: PartnerAllowedFields;
+  apiAccessMode?: 'read_only' | 'read_write';
+  adAnalyticsEnabled?: boolean;
+  assignedAdCampaignIds?: string[];
+  assignedSponsorNames?: string[];
+  rateLimitPerMinute?: number;
   webhookUrl: string;
   webhookSecret: string;
   status: 'active' | 'revoked';
@@ -3169,6 +3344,33 @@ interface PartnerApiKeyRecord {
   leadsResetAt?: string;
   lastUsedAt?: string;
   totalRequests?: number;
+}
+
+interface PartnerPortalUserRecord {
+  id: string;
+  partnerId: string;
+  name: string;
+  email: string;
+  passwordHash: string;
+  status: 'active' | 'suspended';
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+interface AdAnalyticsEventRecord {
+  id: string;
+  type: 'impression' | 'click';
+  campaignId: string;
+  campaignTitle: string;
+  slideId: string;
+  slideTitle: string;
+  sponsorName: string;
+  scope: string;
+  siteName: string;
+  routerId?: string;
+  routerName?: string;
+  targetUrl?: string;
+  timestamp: string;
 }
 
 interface PartnerWebhookLogRecord {
@@ -3215,6 +3417,8 @@ interface ServerPortalStore {
   sponsorAd?: any;
   partnerApiKeys: PartnerApiKeyRecord[];
   partnerWebhookLogs: PartnerWebhookLogRecord[];
+  partnerPortalUsers: PartnerPortalUserRecord[];
+  adAnalyticsEvents: AdAnalyticsEventRecord[];
 }
 
 function loadServerPortalStore(): ServerPortalStore {
@@ -3295,7 +3499,9 @@ function loadServerPortalStore(): ServerPortalStore {
       Array.isArray(rawStore?.partnerApiKeys) && rawStore.partnerApiKeys.length > 0
         ? rawStore.partnerApiKeys
         : defaultPartnerKeys,
-    partnerWebhookLogs: Array.isArray(rawStore?.partnerWebhookLogs) ? rawStore.partnerWebhookLogs : []
+    partnerWebhookLogs: Array.isArray(rawStore?.partnerWebhookLogs) ? rawStore.partnerWebhookLogs : [],
+    partnerPortalUsers: Array.isArray(rawStore?.partnerPortalUsers) ? rawStore.partnerPortalUsers : [],
+    adAnalyticsEvents: Array.isArray(rawStore?.adAnalyticsEvents) ? rawStore.adAnalyticsEvents : []
   };
 
   // Keep PayLesotho, OTT Voucher, and Khetsi Pay (PostBank) gateways in persisted store
@@ -8006,6 +8212,318 @@ function sanitizeLeadForPartner(ev: any, _defaultCampaign = 'Sponsored Wi-Fi') {
   };
 }
 
+const DEFAULT_PARTNER_ALLOWED_FIELDS: PartnerAllowedFields = {
+  fullName: true,
+  phone: true,
+  email: true,
+  location: true,
+  timestamp: true,
+  accessMode: true
+};
+
+function resolvePartnerPolicy(partner: PartnerApiKeyRecord) {
+  const rawFields = partner.allowedFields || ({} as Partial<PartnerAllowedFields>);
+  const allowedFields: PartnerAllowedFields = {
+    fullName: rawFields.fullName !== false,
+    phone: rawFields.phone !== false,
+    email: rawFields.email !== false,
+    location: rawFields.location !== false,
+    timestamp: rawFields.timestamp !== false,
+    accessMode: rawFields.accessMode !== false
+  };
+  const allowedAccessModes: 'all' | 'free_only' | 'paid_only' =
+    partner.allowedAccessModes === 'free_only' || partner.allowedAccessModes === 'paid_only'
+      ? partner.allowedAccessModes
+      : 'all';
+  const apiAccessMode: 'read_only' | 'read_write' =
+    partner.apiAccessMode === 'read_write' ? 'read_write' : 'read_only';
+  const adAnalyticsEnabled = partner.adAnalyticsEnabled !== false;
+  const assignedAdCampaignIds = Array.isArray(partner.assignedAdCampaignIds)
+    ? partner.assignedAdCampaignIds.map((id) => String(id).trim()).filter(Boolean)
+    : [];
+  const assignedSponsorNames = Array.isArray(partner.assignedSponsorNames)
+    ? partner.assignedSponsorNames.map((n) => String(n).trim()).filter(Boolean)
+    : [];
+  const rateLimitPerMinute = Math.min(600, Math.max(10, Number(partner.rateLimitPerMinute) || 60));
+
+  return {
+    allowedFields,
+    allowedAccessModes,
+    apiAccessMode,
+    adAnalyticsEnabled,
+    assignedAdCampaignIds,
+    assignedSponsorNames,
+    rateLimitPerMinute
+  };
+}
+
+function isGuestEventPaid(ev: any): boolean {
+  const methodRaw = String(ev?.paymentMethod || ev?.mode || '').toLowerCase();
+  return (
+    ev?.accessType === 'paid' ||
+    Number(ev?.amount) > 0 ||
+    methodRaw === 'mpesa' ||
+    methodRaw === 'ecocash' ||
+    methodRaw === 'khetsi' ||
+    methodRaw === 'ottvoucher'
+  );
+}
+
+function projectLeadFieldsForPartner(ev: any, partner: PartnerApiKeyRecord): Record<string, any> {
+  const base = sanitizeLeadForPartner(ev, partner.campaignName);
+  const { allowedFields } = resolvePartnerPolicy(partner);
+  const isPaid = isGuestEventPaid(ev);
+
+  const projected: Record<string, any> = {
+    leadId: base.leadId
+  };
+
+  if (allowedFields.fullName) {
+    projected.fullName = base.fullName;
+    projected.firstName = base.firstName;
+    projected.lastName = base.lastName;
+    projected.name = base.name;
+    projected.surname = base.surname;
+  }
+  if (allowedFields.phone) {
+    projected.phone = base.phone;
+  }
+  if (allowedFields.email) {
+    projected.email = base.email;
+  }
+  if (allowedFields.location) {
+    projected.routerId = base.routerId;
+    projected.routerName = base.routerName;
+    projected.hotspotName = base.hotspotName;
+    projected.siteName = base.siteName;
+    projected.placeConnected = base.placeConnected;
+    projected.authenticatedAtLocation = base.authenticatedAtLocation;
+    projected.district = base.district;
+    projected.roamedSites = base.roamedSites;
+    projected.hotspotPolicyScope = base.hotspotPolicyScope;
+  }
+  if (allowedFields.timestamp) {
+    projected.authenticatedAt = base.authenticatedAt;
+    projected.connectedAt = base.connectedAt;
+    projected.capturedAt = base.capturedAt;
+  }
+  if (allowedFields.accessMode) {
+    // Label only — strictly never expose payment amounts, channel refs, or voucher PINs
+    projected.accessMode = isPaid ? 'Paid Pass' : 'Free Wi-Fi';
+  }
+
+  return projected;
+}
+
+function sanitizeCsvCell(val: any): string {
+  let str = String(val ?? '');
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function buildPartnerLeadsCsv(leads: Array<{ ev: any; base: ReturnType<typeof sanitizeLeadForPartner>; projected: Record<string, any> }>, partner: PartnerApiKeyRecord): string {
+  const { allowedFields } = resolvePartnerPolicy(partner);
+  const columns: Array<{ header: string; get: (row: { ev: any; base: ReturnType<typeof sanitizeLeadForPartner>; projected: Record<string, any> }) => any }> = [
+    { header: 'Lead ID', get: (r) => r.base.leadId }
+  ];
+  if (allowedFields.fullName) {
+    columns.push(
+      { header: 'Full Name', get: (r) => r.base.fullName },
+      { header: 'First Name', get: (r) => r.base.firstName },
+      { header: 'Surname', get: (r) => r.base.lastName }
+    );
+  }
+  if (allowedFields.phone) {
+    columns.push({ header: 'Mobile Number', get: (r) => r.base.phone || '—' });
+  }
+  if (allowedFields.email) {
+    columns.push({ header: 'Email', get: (r) => r.base.email || '—' });
+  }
+  if (allowedFields.location) {
+    columns.push(
+      { header: 'Authenticated Venue / Hotspot', get: (r) => r.base.siteName },
+      { header: 'Router Name', get: (r) => r.base.routerName },
+      { header: 'District', get: (r) => r.base.district }
+    );
+  }
+  if (allowedFields.accessMode) {
+    columns.push({ header: 'Access Mode', get: (r) => r.projected.accessMode || 'Free Wi-Fi' });
+  }
+  if (allowedFields.timestamp) {
+    columns.push({ header: 'Authenticated At', get: (r) => r.base.authenticatedAt });
+  }
+
+  const headerLine = columns.map((c) => sanitizeCsvCell(c.header)).join(',');
+  const dataLines = leads.map((row) => columns.map((c) => sanitizeCsvCell(c.get(row))).join(','));
+  return [headerLine, ...dataLines].join('\n');
+}
+
+function buildPartnerAdAnalytics(partner: PartnerApiKeyRecord) {
+  const policy = resolvePartnerPolicy(partner);
+  const lib: any[] = Array.isArray(serverStore.sponsorAd?.videoLibrary)
+    ? serverStore.sponsorAd.videoLibrary
+    : [];
+  const events: AdAnalyticsEventRecord[] = Array.isArray(serverStore.adAnalyticsEvents)
+    ? serverStore.adAnalyticsEvents
+    : [];
+
+  const allowAllCampaigns = policy.assignedAdCampaignIds.includes('*');
+  const assignedIdsLower = new Set(policy.assignedAdCampaignIds.map((id) => id.toLowerCase()));
+  const sponsorMatchers = (
+    policy.assignedSponsorNames.length > 0
+      ? policy.assignedSponsorNames
+      : [partner.companyName]
+  )
+    .map((s) => s.toLowerCase().trim())
+    .filter((s) => s.length >= 2);
+
+  const matchesSponsorText = (text: string) => {
+    const hay = String(text || '').toLowerCase();
+    return sponsorMatchers.some((m) => hay.includes(m));
+  };
+
+  const isCampaignAssigned = (c: any): boolean => {
+    if (allowAllCampaigns) return true;
+    const cid = String(c?.id || '').toLowerCase();
+    if (assignedIdsLower.size > 0 && assignedIdsLower.has(cid)) return true;
+    if (matchesSponsorText(`${c?.sponsorName || ''} ${c?.title || ''} ${c?.headline || ''}`)) return true;
+    if (Array.isArray(c?.slides)) {
+      return c.slides.some((s: any) =>
+        matchesSponsorText(`${s?.sponsorName || ''} ${s?.caption || ''} ${s?.redirectUrl || ''}`)
+      );
+    }
+    return false;
+  };
+
+  const assignedCampaigns = lib.filter(isCampaignAssigned);
+  const assignedCampaignIdSet = new Set(assignedCampaigns.map((c: any) => String(c.id || '').toLowerCase()));
+
+  const isEventAssigned = (ev: AdAnalyticsEventRecord): boolean => {
+    if (allowAllCampaigns) return true;
+    if (assignedIdsLower.has(ev.campaignId.toLowerCase())) return true;
+    if (assignedCampaignIdSet.has(ev.campaignId.toLowerCase())) {
+      if (assignedIdsLower.size > 0) return true;
+      return matchesSponsorText(`${ev.sponsorName} ${ev.campaignTitle} ${ev.slideTitle} ${ev.targetUrl || ''}`);
+    }
+    return matchesSponsorText(`${ev.sponsorName} ${ev.campaignTitle} ${ev.slideTitle} ${ev.targetUrl || ''}`);
+  };
+
+  const scopedEvents = events.filter(isEventAssigned);
+
+  const campaignsReport = assignedCampaigns.map((c: any) => {
+    const cid = String(c.id || '');
+    const campEvents = scopedEvents.filter((e) => e.campaignId === cid);
+    const evImpressions = campEvents.filter((e) => e.type === 'impression').length;
+    const evClicks = campEvents.filter((e) => e.type === 'click').length;
+    const impressions = Math.max(Number(c.impressions) || 0, evImpressions);
+    const clicks = Math.max(Number(c.clicks) || 0, evClicks);
+    const ctrPercent = impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : 0;
+
+    const clickTimestamps = campEvents
+      .filter((e) => e.type === 'click')
+      .map((e) => e.timestamp)
+      .sort()
+      .reverse();
+
+    const siteClickMap = new Map<string, number>();
+    campEvents
+      .filter((e) => e.type === 'click')
+      .forEach((e) => {
+        const s = e.siteName || 'T-Connect Hotspot';
+        siteClickMap.set(s, (siteClickMap.get(s) || 0) + 1);
+      });
+    const topSites = Array.from(siteClickMap.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([siteName, count]) => ({ siteName, clicks: count }));
+
+    const slides = Array.isArray(c.slides)
+      ? c.slides
+          .map((s: any, idx: number) => {
+            const sid = String(s.id || `slide_${idx + 1}`);
+            const slideMatchAll = allowAllCampaigns || assignedIdsLower.has(cid.toLowerCase()) || matchesSponsorText(`${c.sponsorName || ''} ${c.title || ''}`);
+            const slideOwnMatch = matchesSponsorText(`${s.sponsorName || ''} ${s.caption || ''} ${s.redirectUrl || ''}`);
+            if (!slideMatchAll && !slideOwnMatch) return null;
+            const sEvents = campEvents.filter((e) => e.slideId === sid);
+            const sImp = Math.max(Number(s.impressions) || 0, sEvents.filter((e) => e.type === 'impression').length);
+            const sClk = Math.max(Number(s.clicks) || 0, sEvents.filter((e) => e.type === 'click').length);
+            return {
+              slideId: sid,
+              caption: String(s.caption || `Ad Slide ${idx + 1}`),
+              sponsorName: String(s.sponsorName || c.sponsorName || partner.companyName),
+              redirectUrl: String(s.redirectUrl || c.destinationUrl || ''),
+              impressions: sImp,
+              clicks: sClk,
+              ctrPercent: sImp > 0 ? Number(((sClk / sImp) * 100).toFixed(2)) : 0
+            };
+          })
+          .filter(Boolean)
+      : [];
+
+    return {
+      campaignId: cid,
+      title: String(c.title || c.headline || 'Partner Ad Campaign'),
+      sponsorName: String(c.sponsorName || partner.companyName),
+      status: c.enabled !== false ? 'live' : 'paused',
+      targetScope: String(c.targetScope || 'all'),
+      impressions,
+      clicks,
+      ctrPercent,
+      lastClickAt: clickTimestamps[0] || null,
+      topSites,
+      slides
+    };
+  });
+
+  // 14-day daily rollup of impressions and clicks
+  const dailyMap = new Map<string, { date: string; impressions: number; clicks: number }>();
+  const now = new Date();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(now);
+    d.setDate(d.getDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    dailyMap.set(key, { date: key, impressions: 0, clicks: 0 });
+  }
+  scopedEvents.forEach((ev) => {
+    const key = String(ev.timestamp || '').slice(0, 10);
+    const bucket = dailyMap.get(key);
+    if (bucket) {
+      if (ev.type === 'impression') bucket.impressions += 1;
+      else bucket.clicks += 1;
+    }
+  });
+
+  const totalImpressions = campaignsReport.reduce((sum, c) => sum + c.impressions, 0);
+  const totalClicks = campaignsReport.reduce((sum, c) => sum + c.clicks, 0);
+  const overallCtrPercent =
+    totalImpressions > 0 ? Number(((totalClicks / totalImpressions) * 100).toFixed(2)) : 0;
+
+  return {
+    summary: {
+      totalImpressions,
+      totalClicks,
+      ctrPercent: overallCtrPercent,
+      assignedCampaignsCount: campaignsReport.length,
+      liveCampaignsCount: campaignsReport.filter((c) => c.status === 'live').length
+    },
+    campaigns: campaignsReport,
+    dailyBreakdown: Array.from(dailyMap.values()),
+    recentClicks: scopedEvents
+      .filter((e) => e.type === 'click')
+      .slice(0, 50)
+      .map((e) => ({
+        id: e.id,
+        campaignTitle: e.campaignTitle,
+        slideTitle: e.slideTitle,
+        siteName: e.siteName,
+        scope: e.scope,
+        timestamp: e.timestamp
+      }))
+  };
+}
+
 function isLeadAllowedForPartner(ev: any, partner: PartnerApiKeyRecord): boolean {
   // Gate 0: Clean-Slate Baseline Timestamp Verification (only when leadsResetAt was explicitly triggered)
   const baselineIso = partner.leadsResetAt;
@@ -8018,8 +8536,6 @@ function isLeadAllowedForPartner(ev: any, partner: PartnerApiKeyRecord): boolean
   }
 
   // Gate 1: Adopted Router Verification (Router-First Scoping)
-  // When specific routers are assigned to a Partner API key, restrict strictly to those router(s)
-  // regardless of vertical/scope changes so managing partner access by router is effortless.
   const allowedRouters = (partner.allowedRouterIds || ['*']).map((r) => r.toLowerCase().trim()).filter(Boolean);
   const hasSpecificRouters = allowedRouters.length > 0 && !allowedRouters.includes('*');
 
@@ -8068,6 +8584,13 @@ function isLeadAllowedForPartner(ev: any, partner: PartnerApiKeyRecord): boolean
     const siteMatch = sites.some((s) => leadSite.includes(s));
     if (!siteMatch) return false;
   }
+
+  // Gate 3: Lead Source Mode Filter (All vs Free-Only vs Paid-Only)
+  const { allowedAccessModes } = resolvePartnerPolicy(partner);
+  const isPaid = isGuestEventPaid(ev);
+  if (allowedAccessModes === 'free_only' && isPaid) return false;
+  if (allowedAccessModes === 'paid_only' && !isPaid) return false;
+
   return true;
 }
 
@@ -8083,7 +8606,8 @@ async function dispatchPartnerWebhooksForLead(ev: any, targetPartnerId?: string)
   const results: PartnerWebhookLogRecord[] = [];
 
   for (const partner of activePartners) {
-    const leadPayload = sanitizeLeadForPartner(ev, partner.campaignName);
+    const leadPayload = projectLeadFieldsForPartner(ev, partner);
+    const fullMeta = sanitizeLeadForPartner(ev, partner.campaignName);
     const bodyObj = {
       event: 'lead.captured',
       webhookId: `evt_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
@@ -8131,8 +8655,8 @@ async function dispatchPartnerWebhooksForLead(ev: any, targetPartnerId?: string)
       id: `whlog_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
       partnerId: partner.id,
       companyName: partner.companyName,
-      leadId: leadPayload.leadId,
-      scope: leadPayload.hotspotPolicyScope,
+      leadId: fullMeta.leadId,
+      scope: fullMeta.hotspotPolicyScope,
       webhookUrl: partner.webhookUrl.trim(),
       status,
       success,
@@ -8182,8 +8706,8 @@ async function dispatchPartnerWebhooksForLead(ev: any, targetPartnerId?: string)
             id: `whlog_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
             partnerId: partner.id,
             companyName: partner.companyName,
-            leadId: leadPayload.leadId,
-            scope: leadPayload.hotspotPolicyScope,
+            leadId: fullMeta.leadId,
+            scope: fullMeta.hotspotPolicyScope,
             webhookUrl,
             status: retryStatus,
             success: retryOk,
@@ -8208,6 +8732,35 @@ async function dispatchPartnerWebhooksForLead(ev: any, targetPartnerId?: string)
 
   saveServerPortalStore(serverStore);
   return results;
+}
+
+const partnerApiRateBuckets = new Map<string, number[]>();
+
+function checkPartnerApiRateLimit(partner: PartnerApiKeyRecord, res: Response): boolean {
+  const { rateLimitPerMinute } = resolvePartnerPolicy(partner);
+  const now = Date.now();
+  const windowMs = 60_000;
+  const recent = (partnerApiRateBuckets.get(partner.id) || []).filter((ts) => now - ts < windowMs);
+  if (recent.length >= rateLimitPerMinute) {
+    const oldest = recent[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000));
+    res.setHeader('Retry-After', String(retryAfterSec));
+    res.setHeader('X-RateLimit-Limit', String(rateLimitPerMinute));
+    res.setHeader('X-RateLimit-Remaining', '0');
+    res.status(429).json({
+      success: false,
+      error: {
+        code: 'RATE_LIMIT_EXCEEDED',
+        message: `Rate limit exceeded (${rateLimitPerMinute} requests/minute). Please retry after ${retryAfterSec}s.`
+      }
+    });
+    return false;
+  }
+  recent.push(now);
+  partnerApiRateBuckets.set(partner.id, recent);
+  res.setHeader('X-RateLimit-Limit', String(rateLimitPerMinute));
+  res.setHeader('X-RateLimit-Remaining', String(Math.max(0, rateLimitPerMinute - recent.length)));
+  return true;
 }
 
 function authenticatePartnerRequest(req: Request, res: Response): PartnerApiKeyRecord | null {
@@ -8238,69 +8791,58 @@ function authenticatePartnerRequest(req: Request, res: Response): PartnerApiKeyR
     return null;
   }
 
+  if (!checkPartnerApiRateLimit(matched, res)) {
+    return null;
+  }
+
   matched.lastUsedAt = new Date().toISOString();
   matched.totalRequests = (matched.totalRequests || 0) + 1;
   saveServerPortalStore(serverStore);
   return matched;
 }
 
-// Serve the root Markdown documentation file ("T-Connect Control Tower - REST API Documentation.md")
+// Serve the Partner-Safe Markdown documentation file ("LENDERU_HOTSPOT_INTEGRATION_GUIDE.md" preferred)
 app.get('/api/v1/partner/docs.md', (req: Request, res: Response) => {
-  const host = req.get('host') || '169.58.98.92:3000';
+  const configuredBaseUrl = String(process.env.PARTNER_PUBLIC_BASE_URL || '').trim().replace(/\/+$/, '');
+  const host = req.get('host') || 'hotspot.tconnect.co.ls';
   const protocol = req.protocol === 'https' || req.get('x-forwarded-proto') === 'https' ? 'https' : 'http';
-  const liveBaseUrl = `${protocol}://${host}`;
-  const docPath = path.resolve(__dirname, 'T-Connect Control Tower - REST API Documentation.md');
+  const liveBaseUrl = configuredBaseUrl || (host.includes('tconnect.co.ls') ? `https://${host}` : 'https://hotspot.tconnect.co.ls');
+
+  const lenderuDocPath = path.resolve(__dirname, 'LENDERU_HOTSPOT_INTEGRATION_GUIDE.md');
+  const fallbackDocPath = path.resolve(__dirname, 'T-Connect Control Tower - REST API Documentation.md');
 
   res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
-  if (fs.existsSync(docPath)) {
-    const rawDoc = fs.readFileSync(docPath, 'utf-8');
+  if (fs.existsSync(lenderuDocPath)) {
+    const rawDoc = fs.readFileSync(lenderuDocPath, 'utf-8');
+    return res.send(rawDoc.replace(/https:\/\/your-control-tower-domain\.com/g, liveBaseUrl));
+  }
+  if (fs.existsSync(fallbackDocPath)) {
+    const rawDoc = fs.readFileSync(fallbackDocPath, 'utf-8');
     return res.send(rawDoc.replace(/https:\/\/your-control-tower-domain\.com/g, liveBaseUrl));
   }
 
-  return res.send(`# T-Connect Control Tower — Partner Lead REST API Documentation
+  return res.send(`# T-Connect Hotspot — Partner Integration Guide (${liveBaseUrl})
 
 - **Base URL:** \`${liveBaseUrl}\`
+- **Partner Web Portal (Read-Only):** \`${liveBaseUrl}/partner\`
 - **API Version:** \`v1\` (\`/api/v1/partner/*\`)
 - **Authentication:** Send your API key in the \`X-API-Key: tc_live_...\` header (or \`Authorization: Bearer tc_live_...\`)
-- **Strict Leads-Only Isolation:** Partner keys only access guest lead identity and authentication location (\`fullName\`, \`phone\`, \`email\`, \`routerName\`, \`siteName\`, \`authenticatedAtLocation\`, \`district\`, \`authenticatedAt\`) strictly for their assigned router(s). Commercial revenue, payment methods, voucher PINs, and device MAC/IP addresses are never exposed.
+- **Default Mode:** Strictly Read-Only (pull leads, export CSV, view Ad Impressions & Clicks, receive real-time HMAC-SHA256 webhooks).
 
 ## Endpoints
-
-### 1. List Assigned Routers & Policies
-\`GET ${liveBaseUrl}/api/v1/partner/policies\`
-
-\`\`\`bash
-curl -H "X-API-Key: YOUR_API_KEY" "${liveBaseUrl}/api/v1/partner/policies"
-\`\`\`
-
-### 2. Retrieve Live Leads (JSON — Leads Only)
-\`GET ${liveBaseUrl}/api/v1/partner/leads\`
-
-Optional query parameters: \`limit\`, \`offset\`, \`router\` (or \`routerId\`), \`site\`, \`since\` (ISO-8601).
-
-\`\`\`bash
-curl -H "X-API-Key: YOUR_API_KEY" "${liveBaseUrl}/api/v1/partner/leads?limit=100"
-\`\`\`
-
-### 3. Export Leads as CSV (RFC 4180 — Leads Only)
-\`GET ${liveBaseUrl}/api/v1/partner/leads/export.csv\`
-
-\`\`\`bash
-curl -H "X-API-Key: YOUR_API_KEY" "${liveBaseUrl}/api/v1/partner/leads/export.csv" -o tconnect_leads.csv
-\`\`\`
-
-### 4. Submit / Capture Lead
-\`POST ${liveBaseUrl}/api/v1/partner/leads\`
-
-Required JSON fields: \`firstName\`, \`phone\` (or \`email\`), \`scope\` (e.g. \`hotspot\`).
+- \`GET ${liveBaseUrl}/api/v1/partner/policies\`
+- \`GET ${liveBaseUrl}/api/v1/partner/leads\`
+- \`GET ${liveBaseUrl}/api/v1/partner/leads/export.csv\`
+- \`GET ${liveBaseUrl}/api/v1/partner/ads\`
 `);
 });
 
-// 1. GET /api/v1/partner/policies — Inspect partner's authorized routers & lead-only capture contract
+// 1. GET /api/v1/partner/policies — Inspect partner's authorized routers, Super Admin lead/field policy & ad analytics access
 app.get('/api/v1/partner/policies', (req: Request, res: Response) => {
   const partner = authenticatePartnerRequest(req, res);
   if (!partner) return;
 
+  const policy = resolvePartnerPolicy(partner);
   const savedConfigs = loadSavedPortalConfigs();
   const allScopeMeta: Record<string, { label: string; defaultTitle: string; defaultDistrict: string }> = {
     hotspot: { label: 'Hotspot (Towns & Retail)', defaultTitle: 'T-CONNECT', defaultDistrict: 'Maseru' },
@@ -8368,9 +8910,9 @@ app.get('/api/v1/partner/policies', (req: Request, res: Response) => {
       label: meta.label,
       brandTitle: cfg.brandTitle || meta.defaultTitle,
       tagline: cfg.tagline || 'STARLINK HIGH-SPEED',
-      collectName: true,
-      collectPhone: true,
-      collectEmail: true,
+      collectName: policy.allowedFields.fullName,
+      collectPhone: policy.allowedFields.phone,
+      collectEmail: policy.allowedFields.email,
       mandatoryFields: ['fullName', 'phone'],
       termsEnabled: cfg.termsEnabled !== undefined ? Boolean(cfg.termsEnabled) : true,
       allowFreeAccess: cfg.allowFreeAccess !== undefined ? Boolean(cfg.allowFreeAccess) : true,
@@ -8382,35 +8924,54 @@ app.get('/api/v1/partner/policies', (req: Request, res: Response) => {
     };
   });
 
+  const exposedLeadFields: Record<string, string> = {};
+  if (policy.allowedFields.fullName) exposedLeadFields.fullName = 'Guest full name (firstName + lastName)';
+  if (policy.allowedFields.phone) exposedLeadFields.phone = 'Guest mobile number';
+  if (policy.allowedFields.email) exposedLeadFields.email = 'Guest email address (if provided)';
+  if (policy.allowedFields.location) {
+    exposedLeadFields.routerId = 'Router ID where guest authenticated';
+    exposedLeadFields.routerName = 'Router name where guest authenticated';
+    exposedLeadFields.siteName = 'Venue / site name where guest authenticated';
+    exposedLeadFields.authenticatedAtLocation = 'Full human-readable authentication location (Venue · Router · District)';
+    exposedLeadFields.district = 'Lesotho district of the hotspot';
+  }
+  if (policy.allowedFields.accessMode) {
+    exposedLeadFields.accessMode = 'Access mode label ("Free Wi-Fi" or "Paid Pass" — never exposes revenue amounts)';
+  }
+  if (policy.allowedFields.timestamp) {
+    exposedLeadFields.authenticatedAt = 'ISO-8601 timestamp when guest authenticated';
+  }
+
   res.json({
     success: true,
     apiFormat: 'REST/JSON',
     platform: 'T-Connect Control Tower',
-    version: '1.4.0',
+    subdomain: 'hotspot.tconnect.co.ls',
+    version: '1.5.0',
     leadsOnly: true,
     contractEnforcement: {
       strictLeadOnlyIsolation: true,
-      exposedLeadFields: {
-        fullName: 'Guest full name (firstName + lastName)',
-        phone: 'Guest mobile number',
-        email: 'Guest email address (if provided)',
-        routerId: 'Router ID where guest authenticated',
-        routerName: 'Router name where guest authenticated',
-        siteName: 'Venue / site name where guest authenticated',
-        authenticatedAtLocation: 'Full human-readable authentication location (Venue · Router · District)',
-        district: 'Lesotho district of the hotspot',
-        authenticatedAt: 'ISO-8601 timestamp when guest authenticated'
-      },
+      apiAccessMode: policy.apiAccessMode,
+      allowedAccessModes: policy.allowedAccessModes,
+      allowedFields: policy.allowedFields,
+      adAnalyticsEnabled: policy.adAnalyticsEnabled,
+      rateLimitPerMinute: policy.rateLimitPerMinute,
+      exposedLeadFields,
       privacyGuarantees: {
         commercialFinancialsExcluded: true,
         macAddressInternalTeamOnly: true,
-        description: 'Strict leads-only payload. Commercial revenue, prices, payment methods, voucher PINs, client MAC addresses, and IP addresses are excluded from Partner API responses.'
+        voucherPinsExcluded: true,
+        description: 'Strict leads-only payload governed by T-Connect Super Admin policy. Commercial revenue, prices, payment references, 16-digit OTT voucher PINs, client MAC addresses, and internal IP addresses are permanently excluded.'
       }
     },
     partner: {
       id: partner.id,
       companyName: partner.companyName,
       campaignName: partner.campaignName,
+      apiAccessMode: policy.apiAccessMode,
+      allowedAccessModes: policy.allowedAccessModes,
+      allowedFields: policy.allowedFields,
+      adAnalyticsEnabled: policy.adAnalyticsEnabled,
       allowedScopes: partner.allowedScopes,
       allowedRouterIds: partnerAllowedRouters,
       assignedRouters: assignedRoutersList,
@@ -8420,11 +8981,12 @@ app.get('/api/v1/partner/policies', (req: Request, res: Response) => {
   });
 });
 
-// 2. GET /api/v1/partner/leads — Strictly Leads-Only endpoint (Name, Phone, Email, Where Authenticated), scoped to assigned router(s)
+// 2. GET /api/v1/partner/leads — Strictly Leads-Only endpoint, governed by Super Admin hotspot, mode, and field policy
 app.get('/api/v1/partner/leads', (req: Request, res: Response) => {
   const partner = authenticatePartnerRequest(req, res);
   if (!partner) return;
 
+  const policy = resolvePartnerPolicy(partner);
   const reqScope = String(req.query.scope || '').trim().toLowerCase();
   const hasSpecificRouters =
     Array.isArray(partner.allowedRouterIds) &&
@@ -8457,21 +9019,28 @@ app.get('/api/v1/partner/leads', (req: Request, res: Response) => {
 
   const filtered = (serverStore.guestEvents || [])
     .filter((ev) => isLeadAllowedForPartner(ev, partner))
-    .map((ev) => sanitizeLeadForPartner(ev, partner.campaignName))
-    .filter((lead) => {
+    .map((ev) => ({
+      ev,
+      base: sanitizeLeadForPartner(ev, partner.campaignName),
+      projected: projectLeadFieldsForPartner(ev, partner)
+    }))
+    .filter(({ base, projected }) => {
       if (reqScope) {
         const normalizedReqScope = reqScope === 'village' ? 'community' : reqScope;
-        if (lead.hotspotPolicyScope !== normalizedReqScope) return false;
+        if (base.hotspotPolicyScope !== normalizedReqScope) return false;
       }
-      if (reqRouter && lead.routerId.toLowerCase() !== reqRouter && !lead.routerName.toLowerCase().includes(reqRouter)) {
+      if (reqRouter && base.routerId.toLowerCase() !== reqRouter && !base.routerName.toLowerCase().includes(reqRouter)) {
         return false;
       }
-      if (reqSite && !lead.placeConnected.toLowerCase().includes(reqSite) && !lead.routerName.toLowerCase().includes(reqSite)) return false;
-      if (reqDistrict && !lead.district.toLowerCase().includes(reqDistrict)) return false;
-      if (reqSince && new Date(lead.capturedAt).getTime() < reqSince) return false;
-      if (reqUntil && new Date(lead.capturedAt).getTime() > reqUntil) return false;
+      if (reqSite && !base.placeConnected.toLowerCase().includes(reqSite) && !base.routerName.toLowerCase().includes(reqSite)) return false;
+      if (reqDistrict && !base.district.toLowerCase().includes(reqDistrict)) return false;
+      if (reqSince && new Date(base.capturedAt).getTime() < reqSince) return false;
+      if (reqUntil && new Date(base.capturedAt).getTime() > reqUntil) return false;
       if (reqSearch) {
-        const hay = `${lead.fullName} ${lead.phone} ${lead.email} ${lead.placeConnected} ${lead.routerName} ${lead.district} ${(lead.roamedSites || []).join(' ')}`.toLowerCase();
+        const hay = Object.values(projected)
+          .map((v) => (Array.isArray(v) ? v.join(' ') : String(v ?? '')))
+          .join(' ')
+          .toLowerCase();
         if (!hay.includes(reqSearch)) return false;
       }
       return true;
@@ -8495,7 +9064,7 @@ app.get('/api/v1/partner/leads', (req: Request, res: Response) => {
   const totalLeads = filtered.length;
   const totalPages = Math.max(1, Math.ceil(totalLeads / limit));
   const startIdx = (page - 1) * limit;
-  const paginated = filtered.slice(startIdx, startIdx + limit);
+  const paginated = filtered.slice(startIdx, startIdx + limit).map((row) => row.projected);
 
   res.json({
     success: true,
@@ -8504,6 +9073,9 @@ app.get('/api/v1/partner/leads', (req: Request, res: Response) => {
     partner: {
       companyName: partner.companyName,
       campaignName: partner.campaignName,
+      apiAccessMode: policy.apiAccessMode,
+      allowedAccessModes: policy.allowedAccessModes,
+      allowedFields: policy.allowedFields,
       allowedRouterIds: partner.allowedRouterIds || ['*'],
       assignedRouters,
       allowedScopes: partner.allowedScopes
@@ -8522,10 +9094,21 @@ app.get('/api/v1/partner/leads', (req: Request, res: Response) => {
   });
 });
 
-// 3. POST /api/v1/partner/leads — Submit / capture a new guest lead with strict contract validation
+// 3. POST /api/v1/partner/leads — Blocked by default (403 PARTNER_READ_ONLY) unless Super Admin enables read_write
 app.post('/api/v1/partner/leads', (req: Request, res: Response) => {
   const partner = authenticatePartnerRequest(req, res);
   if (!partner) return;
+
+  const policy = resolvePartnerPolicy(partner);
+  if (policy.apiAccessMode !== 'read_write') {
+    return res.status(403).json({
+      success: false,
+      error: {
+        code: 'PARTNER_READ_ONLY',
+        message: 'This Partner API key is configured as strictly Read-Only. Write submissions are disabled by the T-Connect Super Admin.'
+      }
+    });
+  }
 
   const body = req.body || {};
   const firstName = String(body.firstName || '').trim();
@@ -8556,7 +9139,6 @@ app.post('/api/v1/partner/leads', (req: Request, res: Response) => {
     });
   }
 
-  // Strict Contract Verification: Full Name is MANDATORY
   if (!fullName || fullName.length < 3) {
     return res.status(400).json({
       success: false,
@@ -8567,7 +9149,6 @@ app.post('/api/v1/partner/leads', (req: Request, res: Response) => {
     });
   }
 
-  // Strict Contract Verification: Phone Number is MANDATORY
   if (!phone || phone.length < 7) {
     return res.status(400).json({
       success: false,
@@ -8625,11 +9206,11 @@ app.post('/api/v1/partner/leads', (req: Request, res: Response) => {
   res.status(201).json({
     success: true,
     message: 'Lead captured and synchronized with T-Connect Control Tower per strict contract terms.',
-    lead: sanitizeLeadForPartner(rawEntry, partner.campaignName)
+    lead: projectLeadFieldsForPartner(rawEntry, partner)
   });
 });
 
-// 4. GET /api/v1/partner/leads/export.csv — Strictly Leads-Only RFC 4180 CSV Export (Name, Phone, Email, Where Authenticated)
+// 4. GET /api/v1/partner/leads/export.csv — Strictly Leads-Only RFC 4180 CSV Export (Field-Scoped + Formula-Sanitized)
 app.get('/api/v1/partner/leads/export.csv', (req: Request, res: Response) => {
   const partner = authenticatePartnerRequest(req, res);
   if (!partner) return;
@@ -8659,63 +9240,60 @@ app.get('/api/v1/partner/leads/export.csv', (req: Request, res: Response) => {
   const reqSince = req.query.since ? new Date(String(req.query.since)).getTime() : 0;
   const reqUntil = req.query.until ? new Date(String(req.query.until)).getTime() : 0;
 
-  const leads = (serverStore.guestEvents || [])
+  const matchedRows = (serverStore.guestEvents || [])
     .filter((ev) => isLeadAllowedForPartner(ev, partner))
-    .map((ev) => sanitizeLeadForPartner(ev, partner.campaignName))
-    .filter((lead) => {
+    .map((ev) => ({
+      ev,
+      base: sanitizeLeadForPartner(ev, partner.campaignName),
+      projected: projectLeadFieldsForPartner(ev, partner)
+    }))
+    .filter(({ base }) => {
       if (reqScope) {
         const normalizedReqScope = reqScope === 'village' ? 'community' : reqScope;
-        if (lead.hotspotPolicyScope !== normalizedReqScope) return false;
+        if (base.hotspotPolicyScope !== normalizedReqScope) return false;
       }
-      if (reqRouter && lead.routerId.toLowerCase() !== reqRouter && !lead.routerName.toLowerCase().includes(reqRouter)) return false;
-      if (reqSite && !lead.siteName.toLowerCase().includes(reqSite)) return false;
-      if (reqSince && new Date(lead.capturedAt).getTime() < reqSince) return false;
-      if (reqUntil && new Date(lead.capturedAt).getTime() > reqUntil) return false;
+      if (reqRouter && base.routerId.toLowerCase() !== reqRouter && !base.routerName.toLowerCase().includes(reqRouter)) return false;
+      if (reqSite && !base.siteName.toLowerCase().includes(reqSite)) return false;
+      if (reqSince && new Date(base.capturedAt).getTime() < reqSince) return false;
+      if (reqUntil && new Date(base.capturedAt).getTime() > reqUntil) return false;
       return true;
     });
 
-  const csvEsc = (val: any) => `"${String(val ?? '').replace(/"/g, '""')}"`;
-  const headers = [
-    'Lead ID',
-    'Full Name',
-    'First Name',
-    'Surname',
-    'Mobile Number',
-    'Email',
-    'Authenticated Venue / Hotspot',
-    'Router Name',
-    'Router ID',
-    'District',
-    'Visited Locations',
-    'Authenticated At'
-  ];
-
-  const rows = leads.map((l) =>
-    [
-      l.leadId,
-      l.fullName,
-      l.firstName,
-      l.lastName,
-      l.phone || '—',
-      l.email || '—',
-      l.siteName,
-      l.routerName,
-      l.routerId || '—',
-      l.district,
-      Array.isArray(l.roamedSites) ? l.roamedSites.join(' -> ') : l.siteName,
-      l.authenticatedAt
-    ]
-      .map(csvEsc)
-      .join(',')
-  );
-
-  const csvContent = [headers.join(','), ...rows].join('\n');
+  const csvContent = buildPartnerLeadsCsv(matchedRows, partner);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader(
     'Content-Disposition',
     `attachment; filename="tconnect_partner_leads_${new Date().toISOString().slice(0, 10)}.csv"`
   );
   res.send(csvContent);
+});
+
+// 5. GET /api/v1/partner/ads — Live Ad Impressions, Clicks, CTR%, Per-Slide & Daily Breakdown (Scoped to Partner)
+app.get('/api/v1/partner/ads', (req: Request, res: Response) => {
+  const partner = authenticatePartnerRequest(req, res);
+  if (!partner) return;
+
+  const policy = resolvePartnerPolicy(partner);
+  if (!policy.adAnalyticsEnabled) {
+    return res.status(403).json({
+      success: false,
+      error: {
+        code: 'AD_ANALYTICS_DISABLED',
+        message: 'Ad Impressions & Clicks analytics are currently disabled for this partner policy.'
+      }
+    });
+  }
+
+  const analytics = buildPartnerAdAnalytics(partner);
+  res.json({
+    success: true,
+    apiFormat: 'REST/JSON',
+    partner: {
+      companyName: partner.companyName,
+      campaignName: partner.campaignName
+    },
+    ...analytics
+  });
 });
 
 // -----------------------------------------------------------------------------
@@ -8755,8 +9333,41 @@ app.post('/api/admin/reset-live-data', requireAdminAuth(['Owner', 'Super Admin',
 });
 
 // -----------------------------------------------------------------------------
-// ADMIN ENDPOINTS FOR MANAGING SCOPED PARTNER API KEYS & WEBHOOKS
+// ADMIN ENDPOINTS FOR MANAGING SCOPED PARTNER API KEYS, GOVERNANCE & PORTAL USERS
 // -----------------------------------------------------------------------------
+function formatPartnerKeyForAdmin(k: PartnerApiKeyRecord) {
+  const policy = resolvePartnerPolicy(k);
+  const adStats = buildPartnerAdAnalytics(k);
+  return {
+    ...k,
+    allowedAccessModes: policy.allowedAccessModes,
+    allowedFields: policy.allowedFields,
+    apiAccessMode: policy.apiAccessMode,
+    adAnalyticsEnabled: policy.adAnalyticsEnabled,
+    assignedAdCampaignIds: policy.assignedAdCampaignIds,
+    assignedSponsorNames: policy.assignedSponsorNames,
+    rateLimitPerMinute: policy.rateLimitPerMinute,
+    leadsResetAt: k.leadsResetAt || k.createdAt,
+    matchedLeadsCount: (serverStore.guestEvents || []).filter((ev) => isLeadAllowedForPartner(ev, k)).length,
+    matchedAdImpressions: adStats.summary.totalImpressions,
+    matchedAdClicks: adStats.summary.totalClicks
+  };
+}
+
+function sanitizePartnerPortalUserForAdmin(u: PartnerPortalUserRecord) {
+  const partner = (serverStore.partnerApiKeys || []).find((k) => k.id === u.partnerId);
+  return {
+    id: u.id,
+    partnerId: u.partnerId,
+    partnerCompany: partner?.companyName || 'Unassigned',
+    email: u.email,
+    name: u.name,
+    status: u.status,
+    createdAt: u.createdAt,
+    lastLoginAt: u.lastLoginAt || null
+  };
+}
+
 app.get('/api/admin/partner-keys', requireAdminAuth(['Owner', 'Super Admin', 'Admin']), (_req: Request, res: Response) => {
   const adoptedRouters = Array.from(monitoredRouters.values()).map((r) => ({
     id: r.id,
@@ -8766,21 +9377,44 @@ app.get('/api/admin/partner-keys', requireAdminAuth(['Owner', 'Super Admin', 'Ad
     vertical: r.vertical || 'hotspot',
     status: r.status
   }));
-  const keysWithCounts = (serverStore.partnerApiKeys || []).map((k) => ({
-    ...k,
-    leadsResetAt: k.leadsResetAt || k.createdAt,
-    matchedLeadsCount: (serverStore.guestEvents || []).filter((ev) => isLeadAllowedForPartner(ev, k)).length
+  const adCampaigns = (Array.isArray(serverStore.sponsorAd?.videoLibrary) ? serverStore.sponsorAd.videoLibrary : []).map((v: any) => ({
+    id: String(v.id || ''),
+    title: String(v.title || 'Untitled Ad'),
+    sponsorName: String(v.sponsorName || serverStore.sponsorAd?.sponsorName || 'Sponsor'),
+    enabled: v.enabled !== false,
+    targetScope: String(v.targetScope || 'all'),
+    impressions: Number(v.impressions) || 0,
+    clicks: Number(v.clicks) || 0
   }));
+  const keysWithCounts = (serverStore.partnerApiKeys || []).map(formatPartnerKeyForAdmin);
+  const portalUsers = (serverStore.partnerPortalUsers || []).map(sanitizePartnerPortalUserForAdmin);
   res.json({
     success: true,
+    subdomain: 'hotspot.tconnect.co.ls',
     keys: keysWithCounts,
     adoptedRouters,
+    adCampaigns,
+    portalUsers,
     webhookLogs: (serverStore.partnerWebhookLogs || []).slice(0, 30)
   });
 });
 
 app.post('/api/admin/partner-keys', requireAdminAuth(['Owner', 'Super Admin', 'Admin']), (req: Request, res: Response) => {
-  const { companyName, campaignName, allowedScopes, allowedRouterIds, allowedSites, webhookUrl } = req.body || {};
+  const {
+    companyName,
+    campaignName,
+    allowedScopes,
+    allowedRouterIds,
+    allowedSites,
+    webhookUrl,
+    allowedAccessModes,
+    allowedFields,
+    apiAccessMode,
+    adAnalyticsEnabled,
+    assignedAdCampaignIds,
+    assignedSponsorNames,
+    rateLimitPerMinute
+  } = req.body || {};
   if (!companyName || !String(companyName).trim()) {
     return res.status(400).json({ success: false, message: 'Partner company name is required.' });
   }
@@ -8789,16 +9423,33 @@ app.post('/api/admin/partner-keys', requireAdminAuth(['Owner', 'Super Admin', 'A
     ? allowedRouterIds.map((r: any) => String(r).trim()).filter(Boolean)
     : ['*'];
 
-  const hasSpecificRouters = !parsedRouters.includes('*');
   const parsedScopes = Array.isArray(allowedScopes) && allowedScopes.length > 0
     ? allowedScopes.map((s: any) => String(s).toLowerCase().trim()).filter(Boolean)
-    : hasSpecificRouters
-      ? ['*']
-      : ['hotspot'];
+    : ['*'];
 
   const parsedSites = Array.isArray(allowedSites) && allowedSites.length > 0
     ? allowedSites.map((s: any) => String(s).trim()).filter(Boolean)
     : ['*'];
+
+  const cleanCompany = String(companyName).trim();
+  const cleanAccessModes: 'all' | 'free_only' | 'paid_only' =
+    allowedAccessModes === 'free_only' || allowedAccessModes === 'paid_only' ? allowedAccessModes : 'all';
+  const cleanApiAccessMode: 'read_only' | 'read_write' =
+    apiAccessMode === 'read_write' ? 'read_write' : 'read_only';
+  const cleanFields: PartnerAllowedFields = {
+    fullName: allowedFields?.fullName !== false,
+    phone: allowedFields?.phone !== false,
+    email: allowedFields?.email !== false,
+    location: allowedFields?.location !== false,
+    timestamp: allowedFields?.timestamp !== false,
+    accessMode: allowedFields?.accessMode !== false
+  };
+  const cleanCampaignIds = Array.isArray(assignedAdCampaignIds)
+    ? assignedAdCampaignIds.map((id: any) => String(id).trim()).filter(Boolean)
+    : [];
+  const cleanSponsorNames = Array.isArray(assignedSponsorNames) && assignedSponsorNames.length > 0
+    ? assignedSponsorNames.map((s: any) => String(s).trim()).filter(Boolean)
+    : [cleanCompany];
 
   const randomHex = crypto.randomBytes(16).toString('hex');
   const secretHex = crypto.randomBytes(12).toString('hex');
@@ -8806,12 +9457,19 @@ app.post('/api/admin/partner-keys', requireAdminAuth(['Owner', 'Super Admin', 'A
 
   const newKey: PartnerApiKeyRecord = {
     id: `pk_${Date.now()}`,
-    companyName: String(companyName).trim(),
+    companyName: cleanCompany,
     campaignName: String(campaignName || 'Sponsored Wi-Fi Campaign').trim(),
     apiKey: `tc_live_${randomHex}`,
     allowedScopes: parsedScopes,
     allowedRouterIds: parsedRouters,
     allowedSites: parsedSites,
+    allowedAccessModes: cleanAccessModes,
+    allowedFields: cleanFields,
+    apiAccessMode: cleanApiAccessMode,
+    adAnalyticsEnabled: adAnalyticsEnabled !== false,
+    assignedAdCampaignIds: cleanCampaignIds,
+    assignedSponsorNames: cleanSponsorNames,
+    rateLimitPerMinute: Math.min(600, Math.max(10, Number(rateLimitPerMinute) || 60)),
     webhookUrl: String(webhookUrl || '').trim(),
     webhookSecret: `whsec_${secretHex}`,
     status: 'active',
@@ -8823,15 +9481,11 @@ app.post('/api/admin/partner-keys', requireAdminAuth(['Owner', 'Super Admin', 'A
   serverStore.partnerApiKeys.unshift(newKey);
   saveServerPortalStore(serverStore);
 
-  const keysWithCounts = (serverStore.partnerApiKeys || []).map((k) => ({
-    ...k,
-    leadsResetAt: k.leadsResetAt || k.createdAt,
-    matchedLeadsCount: (serverStore.guestEvents || []).filter((ev) => isLeadAllowedForPartner(ev, k)).length
-  }));
+  const keysWithCounts = (serverStore.partnerApiKeys || []).map(formatPartnerKeyForAdmin);
 
   res.status(201).json({
     success: true,
-    key: { ...newKey, matchedLeadsCount: 0 },
+    key: formatPartnerKeyForAdmin(newKey),
     keys: keysWithCounts
   });
 });
@@ -8842,7 +9496,22 @@ app.put('/api/admin/partner-keys/:id', requireAdminAuth(['Owner', 'Super Admin',
   if (!target) {
     return res.status(404).json({ success: false, message: 'Partner API key not found.' });
   }
-  const { companyName, campaignName, allowedScopes, allowedRouterIds, allowedSites, webhookUrl, status } = req.body || {};
+  const {
+    companyName,
+    campaignName,
+    allowedScopes,
+    allowedRouterIds,
+    allowedSites,
+    webhookUrl,
+    status,
+    allowedAccessModes,
+    allowedFields,
+    apiAccessMode,
+    adAnalyticsEnabled,
+    assignedAdCampaignIds,
+    assignedSponsorNames,
+    rateLimitPerMinute
+  } = req.body || {};
   if (companyName !== undefined) target.companyName = String(companyName).trim();
   if (campaignName !== undefined) target.campaignName = String(campaignName).trim();
   if (Array.isArray(allowedScopes) && allowedScopes.length > 0) {
@@ -8854,28 +9523,478 @@ app.put('/api/admin/partner-keys/:id', requireAdminAuth(['Owner', 'Super Admin',
   if (Array.isArray(allowedSites) && allowedSites.length > 0) {
     target.allowedSites = allowedSites.map((s: any) => String(s).trim());
   }
+  if (allowedAccessModes === 'all' || allowedAccessModes === 'free_only' || allowedAccessModes === 'paid_only') {
+    target.allowedAccessModes = allowedAccessModes;
+  }
+  if (allowedFields && typeof allowedFields === 'object') {
+    const existing = resolvePartnerPolicy(target).allowedFields;
+    target.allowedFields = {
+      fullName: allowedFields.fullName !== undefined ? Boolean(allowedFields.fullName) : existing.fullName,
+      phone: allowedFields.phone !== undefined ? Boolean(allowedFields.phone) : existing.phone,
+      email: allowedFields.email !== undefined ? Boolean(allowedFields.email) : existing.email,
+      location: allowedFields.location !== undefined ? Boolean(allowedFields.location) : existing.location,
+      timestamp: allowedFields.timestamp !== undefined ? Boolean(allowedFields.timestamp) : existing.timestamp,
+      accessMode: allowedFields.accessMode !== undefined ? Boolean(allowedFields.accessMode) : existing.accessMode
+    };
+  }
+  if (apiAccessMode === 'read_only' || apiAccessMode === 'read_write') {
+    target.apiAccessMode = apiAccessMode;
+  }
+  if (adAnalyticsEnabled !== undefined) {
+    target.adAnalyticsEnabled = Boolean(adAnalyticsEnabled);
+  }
+  if (Array.isArray(assignedAdCampaignIds)) {
+    target.assignedAdCampaignIds = assignedAdCampaignIds.map((id: any) => String(id).trim()).filter(Boolean);
+  }
+  if (Array.isArray(assignedSponsorNames)) {
+    target.assignedSponsorNames = assignedSponsorNames.map((s: any) => String(s).trim()).filter(Boolean);
+  }
+  if (rateLimitPerMinute !== undefined) {
+    target.rateLimitPerMinute = Math.min(600, Math.max(10, Number(rateLimitPerMinute) || 60));
+  }
   if (webhookUrl !== undefined) target.webhookUrl = String(webhookUrl).trim();
   if (status === 'active' || status === 'revoked') target.status = status;
 
   saveServerPortalStore(serverStore);
-  const keysWithCounts = (serverStore.partnerApiKeys || []).map((k) => ({
-    ...k,
-    leadsResetAt: k.leadsResetAt || k.createdAt,
-    matchedLeadsCount: (serverStore.guestEvents || []).filter((ev) => isLeadAllowedForPartner(ev, k)).length
-  }));
-  res.json({ success: true, key: target, keys: keysWithCounts });
+  const keysWithCounts = (serverStore.partnerApiKeys || []).map(formatPartnerKeyForAdmin);
+  res.json({ success: true, key: formatPartnerKeyForAdmin(target), keys: keysWithCounts });
 });
 
 app.delete('/api/admin/partner-keys/:id', requireAdminAuth(['Owner', 'Super Admin', 'Admin']), (req: Request, res: Response) => {
   const keyId = String(req.params.id || '');
   serverStore.partnerApiKeys = (serverStore.partnerApiKeys || []).filter((k) => k.id !== keyId);
+  // Suspend any portal logins bound to the deleted partner key so they cannot authenticate
+  serverStore.partnerPortalUsers = (serverStore.partnerPortalUsers || []).map((u) =>
+    u.partnerId === keyId ? { ...u, status: 'suspended' } : u
+  );
   saveServerPortalStore(serverStore);
-  const keysWithCounts = (serverStore.partnerApiKeys || []).map((k) => ({
-    ...k,
-    leadsResetAt: k.leadsResetAt || k.createdAt,
-    matchedLeadsCount: (serverStore.guestEvents || []).filter((ev) => isLeadAllowedForPartner(ev, k)).length
-  }));
-  res.json({ success: true, keys: keysWithCounts });
+  const keysWithCounts = (serverStore.partnerApiKeys || []).map(formatPartnerKeyForAdmin);
+  res.json({
+    success: true,
+    keys: keysWithCounts,
+    portalUsers: (serverStore.partnerPortalUsers || []).map(sanitizePartnerPortalUserForAdmin)
+  });
+});
+
+// -----------------------------------------------------------------------------
+// ISOLATED READ-ONLY PARTNER WEB PORTAL AUTH & ENDPOINTS (/api/partner-portal/*)
+// -----------------------------------------------------------------------------
+function hashPartnerPassword(plain: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(plain, salt, 64).toString('hex');
+  return `scrypt$${salt}$${derived}`;
+}
+
+function verifyPartnerPassword(plain: string, storedHash: string): boolean {
+  const parts = String(storedHash || '').split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  const derivedHex = crypto.scryptSync(plain, salt, 64).toString('hex');
+  return verifySecretTimingSafe(derivedHex, expectedHex);
+}
+
+function signPartnerPortalToken(user: PartnerPortalUserRecord, partner: PartnerApiKeyRecord): string {
+  const payload = {
+    uid: user.id,
+    pid: partner.id,
+    email: user.email,
+    iat: Date.now(),
+    exp: Date.now() + 8 * 60 * 60 * 1000 // 8-hour session TTL
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .update(`tc_partner_sess.${encoded}`)
+    .digest('base64url');
+  return `tc_partner_sess.${encoded}.${sig}`;
+}
+
+function verifyPartnerPortalToken(
+  token: string
+): { user: PartnerPortalUserRecord; partner: PartnerApiKeyRecord } | null {
+  const clean = String(token || '').trim();
+  if (!clean.startsWith('tc_partner_sess.')) return null;
+  const parts = clean.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, sig] = parts;
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', ADMIN_SESSION_SECRET)
+    .update(`tc_partner_sess.${encoded}`)
+    .digest('base64url');
+  if (!verifySecretTimingSafe(sig, expectedSig)) return null;
+
+  try {
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (!payload || typeof payload.exp !== 'number' || Date.now() > payload.exp) return null;
+    const user = (serverStore.partnerPortalUsers || []).find(
+      (u) => u.id === payload.uid && u.status === 'active'
+    );
+    if (!user) return null;
+    const partner = (serverStore.partnerApiKeys || []).find(
+      (k) => k.id === user.partnerId && k.status === 'active'
+    );
+    if (!partner) return null;
+    return { user, partner };
+  } catch {
+    return null;
+  }
+}
+
+const partnerPortalLoginAttempts = new Map<string, number[]>();
+
+function requirePartnerPortalAuth(req: Request, res: Response, next: NextFunction) {
+  const authHeader = String(req.headers.authorization || '').trim();
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const verified = verifyPartnerPortalToken(token);
+  if (!verified) {
+    return res.status(401).json({
+      success: false,
+      error: {
+        code: 'UNAUTHORIZED_PARTNER_SESSION',
+        message: 'Your partner session has expired or is invalid. Please sign in again.'
+      }
+    });
+  }
+  (req as any).partnerPortalUser = verified.user;
+  (req as any).partnerPolicyRecord = verified.partner;
+  next();
+}
+
+app.post('/api/partner-portal/login', (req: Request, res: Response) => {
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const now = Date.now();
+  const windowMs = 15 * 60 * 1000;
+  const attempts = (partnerPortalLoginAttempts.get(clientIp) || []).filter((ts) => now - ts < windowMs);
+  if (attempts.length >= 10) {
+    return res.status(429).json({
+      success: false,
+      message: 'Too many login attempts. Please wait 15 minutes and try again.'
+    });
+  }
+  attempts.push(now);
+  partnerPortalLoginAttempts.set(clientIp, attempts);
+
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const password = String(req.body?.password || '');
+  if (!email || !password) {
+    return res.status(400).json({ success: false, message: 'Email and password are required.' });
+  }
+
+  const user = (serverStore.partnerPortalUsers || []).find(
+    (u) => u.email.toLowerCase() === email && u.status === 'active'
+  );
+  if (!user || !verifyPartnerPassword(password, user.passwordHash)) {
+    return res.status(401).json({ success: false, message: 'Invalid email or password.' });
+  }
+
+  const partner = (serverStore.partnerApiKeys || []).find(
+    (k) => k.id === user.partnerId && k.status === 'active'
+  );
+  if (!partner) {
+    return res.status(403).json({
+      success: false,
+      message: 'The partner policy associated with this account is suspended or inactive.'
+    });
+  }
+
+  user.lastLoginAt = new Date().toISOString();
+  saveServerPortalStore(serverStore);
+
+  const token = signPartnerPortalToken(user, partner);
+  const policy = resolvePartnerPolicy(partner);
+  res.json({
+    success: true,
+    token,
+    user: {
+      id: user.id,
+      email: user.email,
+      name: user.name
+    },
+    partner: {
+      id: partner.id,
+      companyName: partner.companyName,
+      campaignName: partner.campaignName,
+      allowedAccessModes: policy.allowedAccessModes,
+      allowedFields: policy.allowedFields,
+      apiAccessMode: policy.apiAccessMode,
+      adAnalyticsEnabled: policy.adAnalyticsEnabled,
+      rateLimitPerMinute: policy.rateLimitPerMinute
+    }
+  });
+});
+
+app.get('/api/partner-portal/me', requirePartnerPortalAuth, (req: Request, res: Response) => {
+  const user: PartnerPortalUserRecord = (req as any).partnerPortalUser;
+  const partner: PartnerApiKeyRecord = (req as any).partnerPolicyRecord;
+  const policy = resolvePartnerPolicy(partner);
+  const allowedRouters = Array.isArray(partner.allowedRouterIds) && partner.allowedRouterIds.length > 0
+    ? partner.allowedRouterIds
+    : ['*'];
+  const isAllRouters = allowedRouters.includes('*');
+
+  const assignedRouters = Array.from(monitoredRouters.values())
+    .filter((r) => {
+      if (isAllRouters) return true;
+      return allowedRouters.some(
+        (ar) => ar.toLowerCase() === r.id.toLowerCase() || ar.toLowerCase() === r.name.toLowerCase()
+      );
+    })
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      siteName: r.siteName,
+      district: r.district || resolveDistrictForRouter(r.name, r.siteName),
+      status: r.status || 'online'
+    }));
+
+  res.json({
+    success: true,
+    subdomain: 'hotspot.tconnect.co.ls',
+    user: {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      lastLoginAt: user.lastLoginAt || null
+    },
+    partner: {
+      id: partner.id,
+      companyName: partner.companyName,
+      campaignName: partner.campaignName,
+      allowedRouterIds: allowedRouters,
+      isAllRouters,
+      assignedRouters,
+      allowedAccessModes: policy.allowedAccessModes,
+      allowedFields: policy.allowedFields,
+      apiAccessMode: policy.apiAccessMode,
+      adAnalyticsEnabled: policy.adAnalyticsEnabled,
+      rateLimitPerMinute: policy.rateLimitPerMinute,
+      webhookConfigured: Boolean(partner.webhookUrl)
+    }
+  });
+});
+
+app.get('/api/partner-portal/leads', requirePartnerPortalAuth, (req: Request, res: Response) => {
+  const partner: PartnerApiKeyRecord = (req as any).partnerPolicyRecord;
+  const policy = resolvePartnerPolicy(partner);
+  const reqRouter = String(req.query.router || req.query.routerId || '').trim().toLowerCase();
+  const reqSearch = String(req.query.search || '').trim().toLowerCase();
+  const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+  const limit = Math.min(200, Math.max(1, parseInt(String(req.query.limit || '50'), 10) || 50));
+
+  const todayPrefix = new Date().toISOString().slice(0, 10);
+  const allAuthorized = (serverStore.guestEvents || [])
+    .filter((ev) => isLeadAllowedForPartner(ev, partner))
+    .map((ev) => ({
+      ev,
+      base: sanitizeLeadForPartner(ev, partner.campaignName),
+      projected: projectLeadFieldsForPartner(ev, partner)
+    }));
+
+  const todayCount = allAuthorized.filter(({ base }) => String(base.authenticatedAt || '').startsWith(todayPrefix)).length;
+
+  const filtered = allAuthorized.filter(({ base, projected }) => {
+    if (reqRouter && base.routerId.toLowerCase() !== reqRouter && !base.routerName.toLowerCase().includes(reqRouter)) {
+      return false;
+    }
+    if (reqSearch) {
+      const hay = Object.values(projected)
+        .map((v) => (Array.isArray(v) ? v.join(' ') : String(v ?? '')))
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(reqSearch)) return false;
+    }
+    return true;
+  });
+
+  const totalLeads = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(totalLeads / limit));
+  const startIdx = (page - 1) * limit;
+  const paginated = filtered.slice(startIdx, startIdx + limit).map((row) => row.projected);
+
+  res.json({
+    success: true,
+    policy: {
+      allowedAccessModes: policy.allowedAccessModes,
+      allowedFields: policy.allowedFields,
+      apiAccessMode: policy.apiAccessMode
+    },
+    summary: {
+      totalLeads: allAuthorized.length,
+      filteredLeads: totalLeads,
+      todayCount
+    },
+    pagination: {
+      page,
+      limit,
+      totalLeads,
+      totalPages
+    },
+    leads: paginated
+  });
+});
+
+app.get('/api/partner-portal/leads/export.csv', requirePartnerPortalAuth, (req: Request, res: Response) => {
+  const partner: PartnerApiKeyRecord = (req as any).partnerPolicyRecord;
+  const reqRouter = String(req.query.router || req.query.routerId || '').trim().toLowerCase();
+  const reqSearch = String(req.query.search || '').trim().toLowerCase();
+
+  const matchedRows = (serverStore.guestEvents || [])
+    .filter((ev) => isLeadAllowedForPartner(ev, partner))
+    .map((ev) => ({
+      ev,
+      base: sanitizeLeadForPartner(ev, partner.campaignName),
+      projected: projectLeadFieldsForPartner(ev, partner)
+    }))
+    .filter(({ base, projected }) => {
+      if (reqRouter && base.routerId.toLowerCase() !== reqRouter && !base.routerName.toLowerCase().includes(reqRouter)) {
+        return false;
+      }
+      if (reqSearch) {
+        const hay = Object.values(projected)
+          .map((v) => (Array.isArray(v) ? v.join(' ') : String(v ?? '')))
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(reqSearch)) return false;
+      }
+      return true;
+    });
+
+  const csvContent = buildPartnerLeadsCsv(matchedRows, partner);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="tconnect_partner_leads_${new Date().toISOString().slice(0, 10)}.csv"`
+  );
+  res.send(csvContent);
+});
+
+app.get('/api/partner-portal/ads', requirePartnerPortalAuth, (req: Request, res: Response) => {
+  const partner: PartnerApiKeyRecord = (req as any).partnerPolicyRecord;
+  const policy = resolvePartnerPolicy(partner);
+  if (!policy.adAnalyticsEnabled) {
+    return res.status(403).json({
+      success: false,
+      error: {
+        code: 'AD_ANALYTICS_DISABLED',
+        message: 'Ad Impressions & Clicks analytics are currently disabled for your partner account.'
+      }
+    });
+  }
+  const analytics = buildPartnerAdAnalytics(partner);
+  res.json({
+    success: true,
+    ...analytics
+  });
+});
+
+app.get('/api/partner-portal/webhook-logs', requirePartnerPortalAuth, (req: Request, res: Response) => {
+  const partner: PartnerApiKeyRecord = (req as any).partnerPolicyRecord;
+  const logs = (serverStore.partnerWebhookLogs || [])
+    .filter((l: any) => l.partnerId === partner.id || l.companyName === partner.companyName)
+    .slice(0, 30)
+    .map((l: any) => ({
+      id: l.id,
+      status: l.status,
+      httpStatus: l.httpStatus,
+      scope: l.scope,
+      timestamp: l.timestamp,
+      detail: l.detail
+    }));
+  res.json({
+    success: true,
+    webhookConfigured: Boolean(partner.webhookUrl),
+    logs
+  });
+});
+
+// Admin CRUD for Partner Web Portal User Accounts
+app.get('/api/admin/partner-portal-users', requireAdminAuth(['Owner', 'Super Admin', 'Admin']), (_req: Request, res: Response) => {
+  res.json({
+    success: true,
+    users: (serverStore.partnerPortalUsers || []).map(sanitizePartnerPortalUserForAdmin)
+  });
+});
+
+app.post('/api/admin/partner-portal-users', requireAdminAuth(['Owner', 'Super Admin', 'Admin']), (req: Request, res: Response) => {
+  const { partnerId, email, name, password } = req.body || {};
+  const cleanPartnerId = String(partnerId || '').trim();
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  const cleanName = String(name || '').trim();
+  const rawPassword = String(password || '');
+
+  if (!cleanPartnerId || !(serverStore.partnerApiKeys || []).some((k) => k.id === cleanPartnerId)) {
+    return res.status(400).json({ success: false, message: 'A valid Partner Policy must be selected.' });
+  }
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return res.status(400).json({ success: false, message: 'A valid email address is required.' });
+  }
+  if (rawPassword.length < 8) {
+    return res.status(400).json({ success: false, message: 'Password must be at least 8 characters long.' });
+  }
+  if ((serverStore.partnerPortalUsers || []).some((u) => u.email.toLowerCase() === cleanEmail)) {
+    return res.status(409).json({ success: false, message: 'A partner portal login with this email already exists.' });
+  }
+
+  const newUser: PartnerPortalUserRecord = {
+    id: `ppu_${Date.now()}`,
+    partnerId: cleanPartnerId,
+    email: cleanEmail,
+    name: cleanName || cleanEmail.split('@')[0],
+    passwordHash: hashPartnerPassword(rawPassword),
+    status: 'active',
+    createdAt: new Date().toISOString()
+  };
+
+  if (!Array.isArray(serverStore.partnerPortalUsers)) {
+    serverStore.partnerPortalUsers = [];
+  }
+  serverStore.partnerPortalUsers.unshift(newUser);
+  saveServerPortalStore(serverStore);
+
+  res.status(201).json({
+    success: true,
+    user: sanitizePartnerPortalUserForAdmin(newUser),
+    users: serverStore.partnerPortalUsers.map(sanitizePartnerPortalUserForAdmin)
+  });
+});
+
+app.patch('/api/admin/partner-portal-users/:id', requireAdminAuth(['Owner', 'Super Admin', 'Admin']), (req: Request, res: Response) => {
+  const userId = String(req.params.id || '');
+  const target = (serverStore.partnerPortalUsers || []).find((u) => u.id === userId);
+  if (!target) {
+    return res.status(404).json({ success: false, message: 'Partner portal user not found.' });
+  }
+  const { name, status, partnerId, password } = req.body || {};
+  if (name !== undefined && String(name).trim()) target.name = String(name).trim();
+  if (status === 'active' || status === 'suspended') target.status = status;
+  if (partnerId !== undefined && (serverStore.partnerApiKeys || []).some((k) => k.id === String(partnerId))) {
+    target.partnerId = String(partnerId);
+  }
+  if (password !== undefined && String(password).length > 0) {
+    if (String(password).length < 8) {
+      return res.status(400).json({ success: false, message: 'New password must be at least 8 characters long.' });
+    }
+    target.passwordHash = hashPartnerPassword(String(password));
+  }
+
+  saveServerPortalStore(serverStore);
+  res.json({
+    success: true,
+    user: sanitizePartnerPortalUserForAdmin(target),
+    users: (serverStore.partnerPortalUsers || []).map(sanitizePartnerPortalUserForAdmin)
+  });
+});
+
+app.delete('/api/admin/partner-portal-users/:id', requireAdminAuth(['Owner', 'Super Admin', 'Admin']), (req: Request, res: Response) => {
+  const userId = String(req.params.id || '');
+  serverStore.partnerPortalUsers = (serverStore.partnerPortalUsers || []).filter((u) => u.id !== userId);
+  saveServerPortalStore(serverStore);
+  res.json({
+    success: true,
+    users: serverStore.partnerPortalUsers.map(sanitizePartnerPortalUserForAdmin)
+  });
 });
 
 // Reset a specific Partner API Key's leads to a clean slate (0 leads before now)

@@ -1,159 +1,143 @@
-# T-Connect Cloud Controller — VPS Deployment & First Router Adoption Guide
+# T-Connect Cloud Controller — VPS Deployment & `hotspot.tconnect.co.ls` HTTPS Guide
 
-Complete guide for deploying **T-Connect** to your **VPS (Ubuntu 22.04 / 24.04 LTS)** using Docker Compose with automatic Let's Encrypt HTTPS (Caddy), syncing to GitHub, and adopting your first live MikroTik router via an encrypted WireGuard tunnel.
+Complete production deployment guide for hosting **T-Connect Control Tower** and the external partner gateway on **`https://hotspot.tconnect.co.ls`** using **Docker Compose + Caddy v2 Automatic HTTPS**, while keeping your existing adopted MikroTik routers online without interruption.
 
 ---
 
-## 1. Sync & Push Code to GitHub
+## 1. DNS `A` Record Configuration (`hotspot.tconnect.co.ls`)
 
-Your codebase has already been initialized on the `main` branch with all files committed cleanly.
+In your `.co.ls` DNS zone manager for `tconnect.co.ls`, create the following DNS record:
 
-To link and push to your GitHub repository:
+| Type | Host / Name | Value (VPS Public IPv4) | TTL |
+| :--- | :--- | :--- | :--- |
+| **`A`** | `hotspot` | `169.58.98.92` | `300` (5 minutes) |
+
+Verify DNS propagation before starting Caddy:
 
 ```bash
-# Add your GitHub remote repository (replace with your repo URL)
-git remote add origin https://github.com/YOUR_USERNAME/tconnect.git
-
-# Push the main branch to GitHub
-git push -u origin main
+dig +short A hotspot.tconnect.co.ls
+# Expected output: 169.58.98.92
 ```
 
 ---
 
-## 2. Deploy to VPS (Option A: Direct Tarball Upload - Fastest)
+## 2. Architecture: Why Docker + Caddy v2 Is the Most Secure Setup
 
-A self-contained production bundle `tconnect-production-vps.tar.gz` (463 KB) has been built and packaged in the root directory.
-
-### Step 2.1: Upload Archive to VPS
-From your terminal:
-```bash
-scp tconnect-production-vps.tar.gz root@YOUR_VPS_IP:/opt/
-```
-
-### Step 2.2: Extract on VPS
-SSH into your VPS:
-```bash
-ssh root@YOUR_VPS_IP
-
-mkdir -p /opt/tconnect
-tar -xzf /opt/tconnect-production-vps.tar.gz -C /opt/tconnect
-cd /opt/tconnect
-```
+- **Single TLS Termination Point (Caddy v2):** Caddy listens on ports `80` and `443`, automatically issues and renews Let's Encrypt TLS certificates for `hotspot.tconnect.co.ls`, enforces HTTPS redirects, adds `Strict-Transport-Security` (HSTS), `X-Content-Type-Options: nosniff`, `Referrer-Policy`, and strips `Server` banners.
+- **Internal App Isolation:** The Node.js / Express application (`app`) runs behind Caddy on Docker's internal bridge network (`app:3000`).
+- **Safe Transitional Port `3000` Lockdown:** While existing MikroTik routers still report to `http://169.58.98.92:3000`, the VPS host firewall (`ufw`) allows port `3000` **only** from your WireGuard tunnel (`10.99.0.0/16`) and adopted router WAN IPs — blocking the public internet and external partners from accessing raw port `3000`. Once all routers are synced to `https://hotspot.tconnect.co.ls`, remove the port `3000` rules and comment out the host port mapping in `docker-compose.yml`.
 
 ---
 
-## 2. Deploy to VPS (Option B: Clone from GitHub)
+## 3. Configure `.env` on the VPS
 
-Alternatively, if you pushed to GitHub:
-```bash
-ssh root@YOUR_VPS_IP
-git clone https://github.com/YOUR_USERNAME/tconnect.git /opt/tconnect
-cd /opt/tconnect
-```
-
----
-
-## 3. Server Preparation & Docker Setup (Ubuntu LTS)
-
-On your VPS terminal:
-
-```bash
-# Update packages
-apt update && apt upgrade -y
-apt install -y curl ufw wireguard
-
-# Install Docker & Compose (if not already installed)
-curl -fsSL https://get.docker.com | sh
-systemctl enable --now docker
-
-# Configure Host Firewall (UFW)
-ufw allow 22/tcp      # SSH
-ufw allow 80/tcp      # HTTP (Let's Encrypt ACME)
-ufw allow 443/tcp     # HTTPS (Web app & RFC 8910 Captive Portal)
-ufw allow 51820/udp   # WireGuard Encrypted Router Overlay
-ufw --force enable
-```
-
----
-
-## 4. Configure Production Environment & Start Stack
+SSH into your VPS (`/opt/tconnect` or your deployment directory):
 
 ```bash
 cd /opt/tconnect
-
-# Copy production template
-cp .env.production.example .env
-
-# Edit environment variables
+cp -n .env.example .env
 nano .env
 ```
 
-Ensure your `.env` has:
-```env
-DOMAIN=hotspot.yourdomain.co.ls
-PORT=3000
-VITE_CONTROLLER_DOMAIN=hotspot.yourdomain.co.ls
-VITE_CURRENCY=M
-RADIUS_SECRET=radsec_tconnect_lesotho_99120
-ROUTER_API_PASSWORD=tc_pass_crypto_random_32char
-```
-*(Note: If you do not have a domain yet, set `DOMAIN=YOUR_VPS_IP` and Caddy will serve over HTTP, or access directly via `http://YOUR_VPS_IP:3000`).*
+Confirm these values in `.env`:
 
-### Start Containers:
+```env
+DOMAIN=hotspot.tconnect.co.ls
+ACME_EMAIL=admin@tconnect.co.ls
+PORT=3000
+NODE_ENV=production
+TRUST_PROXY=true
+
+PARTNER_PUBLIC_BASE_URL=https://hotspot.tconnect.co.ls
+VITE_CONTROLLER_DOMAIN=hotspot.tconnect.co.ls
+PORTAL_ORIGIN=https://hotspot.tconnect.co.ls
+ADMIN_ORIGIN=https://hotspot.tconnect.co.ls
+VITE_CURRENCY=M
+
+# Keep your existing secrets unchanged so current sessions & routers stay connected
+ADMIN_SESSION_SECRET=REPLACE_WITH_LONG_RANDOM_SECRET
+RADIUS_SECRET=radsec_tconnect_lesotho_99120
+ROUTER_API_PASSWORD=REPLACE_WITH_STRONG_SECRET
+```
+
+> **Data Persistence Guarantee:** Your existing `./data` directory (SQLite / `server-portal-store.json`, adopted routers, leads, transactions, vouchers, and partner keys) is mounted into Docker via `./data:/app/data`. Rebuilding containers **preserves 100% of your live data**.
+
+---
+
+## 4. Lock Down the VPS Host Firewall (`ufw`)
+
+Run these commands on your Ubuntu VPS to enforce public HTTPS on `80`/`443` while keeping port `3000` restricted strictly to your routers during transition:
+
 ```bash
+# 1. Core public ports
+ufw allow 22/tcp       # SSH
+ufw allow 80/tcp       # HTTP (Let's Encrypt ACME + auto-redirect to HTTPS)
+ufw allow 443/tcp      # HTTPS (hotspot.tconnect.co.ls — Control Tower, Captive Portal & Partner API/Portal)
+ufw allow 51820/udp    # WireGuard router management tunnel
+
+# 2. Transitional Port 3000 (RESTRICTED — NEVER open 3000 to 0.0.0.0/0!)
+# Remove any old public rule if one exists:
+ufw delete allow 3000/tcp 2>/dev/null || true
+
+# Allow port 3000 strictly from WireGuard tunnel peers:
+ufw allow in on wg0 to any port 3000 proto tcp
+ufw allow from 10.99.0.0/16 to any port 3000 proto tcp
+
+# Optional: allow port 3000 from specific adopted router WAN IPs (e.g. Starlink gateway IP) until migrated to HTTPS:
+# ufw allow from <ROUTER_WAN_IP>/32 to any port 3000 proto tcp
+
+ufw --force enable
+ufw status numbered
+```
+
+> **Important Docker Note:** Because Docker writes its own `iptables` NAT rules for published ports (`"3000:3000"`), once all MikroTik routers are updated to use `https://hotspot.tconnect.co.ls`, edit `docker-compose.yml` to remove `"3000:3000"` under `app.ports` (leaving `app` reachable only by Caddy inside Docker) and re-run `docker compose up -d`.
+
+---
+
+## 5. Build & Launch Docker + Caddy
+
+```bash
+cd /opt/tconnect
+git pull origin main
 docker compose up -d --build
 ```
 
-### Verify Running Services:
+Check container health and automatic Let's Encrypt TLS certificate issuance:
+
 ```bash
 docker compose ps
-docker compose logs -f
+docker compose logs -f caddy
 ```
 
 ---
 
-## 5. Adopting Your First Live MikroTik Router
+## 6. Post-Deployment HTTPS & Isolation Verification
 
-### Step 5.1: Generate One-Liner Adoption Script
-1. Open your browser and navigate to `https://hotspot.yourdomain.co.ls` (or `http://YOUR_VPS_IP:3000`).
-2. In the sidebar, click **Routers & Adoption**.
-3. Click **+ Add Router to Fleet**.
-4. Fill in the details:
-   - **Router Name:** e.g. `hAP-ax3-Pioneer-Cafe`
-   - **Vertical / Venue:** e.g. `Public Hotspots` (or `Villages`, `Municipal Parks`, `Buses & Transit`, `Stadiums`)
-   - **Site Location:** e.g. `Pioneer Mall, Maseru`
-   - **Hardware Model:** Select your model (e.g., `hAP ax³`, `hEX S`, `RB4011`, etc.)
-   - **RouterOS Version:** `RouterOS v7` (Recommended) or `v6`
-5. Click **Generate Adoption Script** and copy the one-liner command:
-   ```routeros
-   /tool fetch url="https://hotspot.yourdomain.co.ls/api/devices/rt_pioneer_cafe/adopt.rsc" mode=https keep-result=yes dst-path="tconnect-adopt.rsc"; /import file-name="tconnect-adopt.rsc"; /file remove [find name="tconnect-adopt.rsc"]
-   ```
+Run these checks from your workstation (outside the VPS):
 
-### Step 5.2: Execute on MikroTik Router
-1. Open **WinBox** and connect to your MikroTik router (via MAC or IP).
-2. Click **New Terminal** in the left menu.
-3. Paste the one-liner script and press **Enter**.
+```bash
+# 1. Verify valid Let's Encrypt HTTPS certificate & HSTS header
+curl -sI https://hotspot.tconnect.co.ls/api/health | grep -iE "HTTP/|strict-transport-security|x-content-type-options"
 
-### Step 5.3: What the Script Provisions Automatically:
-- **WireGuard Management VPN (`wg-tconnect`):** Establishes a tunnel to `10.99.0.1` at your VPS. The router receives internal IP `10.99.1.50`. WinBox and API are bound only to the WireGuard interface, never exposed to the public WAN.
-- **Captive Portal Walled Garden:** Whitelists Lesotho gateways (EcoCash `ecocash.co.ls`, OTT Voucher `portal.ottlesotho.com`), DNS servers, and RFC 8910 Apple/Android/Windows detection endpoints.
-- **FreeRADIUS Client:** Configures AAA accounting on port 1812/1813 with the shared `RADIUS_SECRET`.
-- **Telemetry Scheduler:** Creates a 30-second heartbeat script reporting CPU, memory, uptime, and active subscriber sessions back to your VPS dashboard at `/api/devices/:id/heartbeat`.
+# 2. Verify Partner Integration Guide is served cleanly over HTTPS
+curl -s https://hotspot.tconnect.co.ls/api/v1/partner/docs.md | head -n 10
 
-### Step 5.4: Confirm Online Status
-Return to the T-Connect dashboard. Your router will show green **ONLINE** status with live CPU load, firmware version, and session counters.
+# 3. Verify Read-Only Partner API & Admin Isolation (must return HTTP 403)
+curl -i -H "X-API-Key: tc_live_test_probe" https://hotspot.tconnect.co.ls/api/devices
+
+# 4. Open Read-Only Partner Web Portal in browser
+# https://hotspot.tconnect.co.ls/partner
+```
 
 ---
 
-## 6. Testing Guest Connect & Payment Gateways
+## 7. Onboarding External Partners (e.g. LenderU)
 
-1. Connect a phone or laptop to the MikroTik Wi-Fi SSID (e.g. `T-Connect Hotspot`).
-2. The OS Captive Network Assistant (CNA) immediately pops up with the customized captive portal for the assigned venue scope.
-3. Select a plan:
-   - **M10** — Daily Pass (24 Hours)
-   - **M60** — Weekly Pass (7 Days)
-   - **M280** — Monthly Pass (30 Days)
-4. Choose payment:
-   - **EcoCash:** Enter Lesotho phone (`+266 5xxx xxxx`) to receive *151# STK Push prompt.
-   - **OTT Voucher:** Enter 12-digit digital voucher PIN purchased at Shoprite or retail merchant.
-5. Upon successful authorization, the device is granted full internet access, and the transaction is recorded in the live ledger.
+1. Sign in to **T-Connect Control Tower** as Super Admin at `https://hotspot.tconnect.co.ls`.
+2. Navigate to **Guest Leads** → **External Partner Governance & API**.
+3. Create a Partner Policy for **LenderU** (defaults to **All Hotspots**, **Free + Paid Leads**, **Read-Only API**, and **Ad Impressions & Clicks Enabled** — changeable anytime).
+4. Under **Read-Only Partner Portal Logins**, add email/password logins for the LenderU team.
+5. Share with LenderU IT:
+   - **`LENDERU_HOTSPOT_INTEGRATION_GUIDE.md`** (located in the repository root, or download via the dashboard button)
+   - Their `tc_live_...` API Key (and `whsec_...` Webhook Secret if using webhooks)
+   - Their `https://hotspot.tconnect.co.ls/partner` email & password credentials.
