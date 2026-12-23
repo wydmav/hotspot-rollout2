@@ -109,7 +109,9 @@ body[data-admin-theme="light"],
   .bg-\[\#121829\],
   .bg-\[\#12192c\],
   .bg-\[\#131a2b\],
+  .bg-\[\#131a2d\],
   .bg-\[\#141b2d\],
+  .bg-\[\#141b2e\],
   .bg-\[\#151c2e\],
   .bg-\[\#161d31\],
   .bg-\[\#182138\],
@@ -177,6 +179,7 @@ body[data-admin-theme="light"],
 
 [data-admin-theme="light"] :is(
   .bg-\[\#0c101c\],
+  .bg-\[\#0c1120\],
   .bg-\[\#0d121f\],
   .bg-\[\#0d1220\],
   .bg-\[\#0e1322\],
@@ -184,6 +187,7 @@ body[data-admin-theme="light"],
   .bg-\[\#111728\],
   .bg-\[\#13151a\],
   .bg-\[\#141b2d\],
+  .bg-\[\#141b2e\],
   .bg-slate-950,
   .bg-slate-900
 ):not(.portal-isolated-theme):not(.portal-isolated-theme *) {
@@ -194,6 +198,7 @@ body[data-admin-theme="light"],
   .bg-\[\#121829\],
   .bg-\[\#12192c\],
   .bg-\[\#131a2b\],
+  .bg-\[\#131a2d\],
   .bg-\[\#151c2e\],
   .bg-\[\#161d31\],
   .bg-\[\#182138\],
@@ -206,6 +211,25 @@ body[data-admin-theme="light"],
   .bg-slate-800
 ):not(.portal-isolated-theme):not(.portal-isolated-theme *) {
   background-color: #f3f4f6;
+}
+
+/* Guarantee crisp Light Mode form inputs across every admin view */
+[data-admin-theme="light"] :is(input, select, textarea):not([type="checkbox"]):not([type="radio"]):not(.portal-isolated-theme):not(.portal-isolated-theme *) {
+  background-color: #ffffff;
+  color: #111827;
+  border-color: #d1d5db;
+}
+[data-admin-theme="light"] :is(input, textarea):not(.portal-isolated-theme):not(.portal-isolated-theme *)::placeholder {
+  color: #9ca3af;
+  opacity: 1;
+}
+[data-admin-theme="light"] :is(input, textarea, select):-webkit-autofill:not(.portal-isolated-theme):not(.portal-isolated-theme *),
+[data-admin-theme="light"] :is(input, textarea, select):-webkit-autofill:hover:not(.portal-isolated-theme):not(.portal-isolated-theme *),
+[data-admin-theme="light"] :is(input, textarea, select):-webkit-autofill:focus:not(.portal-isolated-theme):not(.portal-isolated-theme *) {
+  -webkit-text-fill-color: #111827;
+  -webkit-box-shadow: 0 0 0px 1000px #ffffff inset;
+  box-shadow: 0 0 0px 1000px #ffffff inset;
+  caret-color: #111827;
 }
 
 /* Terminal / Code Snippet Blocks stay legible dark slate in Light Mode */
@@ -253,6 +277,7 @@ body[data-admin-theme="light"],
   .border-\[\#1f283d\],
   .border-\[\#232d42\],
   .border-\[\#242731\],
+  .border-\[\#26324d\],
   .border-\[\#2b3859\],
   .border-\[\#2d3a5a\],
   .border-\[\#2e3b5e\],

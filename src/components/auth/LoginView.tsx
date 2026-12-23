@@ -20,8 +20,6 @@ import { AuthSession, DepartmentName, PermissionTabId, TeamMember } from '../../
 import { TConnectLogo } from '../common/TConnectLogo';
 import {
   TOWER_DOMAIN,
-  SUPER_ADMIN_EMAIL,
-  SUPER_ADMIN_NAME,
   PERMISSION_TABS
 } from '../../utils/permissions';
 
@@ -66,8 +64,13 @@ export const LoginView: React.FC<LoginViewProps> = ({
 }) => {
   const [mode, setMode] = useState<AuthScreenMode>('loading');
   const [towerDomain, setTowerDomain] = useState(TOWER_DOMAIN);
-  const [superAdminEmail, setSuperAdminEmail] = useState(SUPER_ADMIN_EMAIL);
-  const [superAdminName, setSuperAdminName] = useState(SUPER_ADMIN_NAME);
+  const isLight = adminTheme === 'light';
+  const inputClass = isLight
+    ? 'w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 placeholder:text-slate-400 text-sm focus:outline-none focus:border-[#f05e17] focus:ring-2 focus:ring-[#f05e17]/15 transition-colors'
+    : 'w-full px-3.5 py-2.5 bg-[#1a1d24] border border-[#2d3343] rounded-xl text-white placeholder:text-slate-500 text-sm focus:outline-none focus:border-[#f05e17] focus:ring-2 focus:ring-[#f05e17]/20 transition-colors';
+  const subtleBoxClass = isLight
+    ? 'p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700'
+    : 'p-3 rounded-xl bg-[#1a1d24] border border-[#242731] text-xs text-slate-300';
 
   // Sign-in & setup form fields
   const [identifier, setIdentifier] = useState('');
@@ -124,7 +127,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             role: preview.role || 'Collaborator',
             isSuperAdmin: Boolean(preview.isSuperAdmin),
             allowedTabs: Array.isArray(preview.allowedTabs) ? preview.allowedTabs : [],
-            invitedBy: preview.invitedBy || SUPER_ADMIN_NAME,
+            invitedBy: preview.invitedBy || 'T-Connect Administrator',
             expiresAt: preview.expiresAt
           });
           if (preview.suggestedName) {
@@ -164,11 +167,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
         if (res.ok) {
           const data = await res.json();
           if (!cancelled && data) {
-            if (data.towerDomain) setTowerDomain(String(data.towerDomain));
-            if (data.superAdminEmail || data.ownerEmail) {
-              setSuperAdminEmail(String(data.superAdminEmail || data.ownerEmail));
-            }
-            if (data.superAdminName) setSuperAdminName(String(data.superAdminName));
             if (data.needsSuperAdminSetup || data.needsOwnerSetup) {
               setMode('super_admin_setup');
               return;
@@ -242,7 +240,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
       return;
     }
     setIsSubmitting(true);
-    const res = await storage.setupOwnerAccount(superAdminEmail, password, confirmPassword);
+    const res = await storage.setupOwnerAccount('', password, confirmPassword);
     setIsSubmitting(false);
     if (res.success && res.session) {
       onClearExpiredReason?.();
@@ -404,10 +402,10 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 <>
                   <div>
                     <h1 className="text-xl font-semibold text-white tracking-tight">
-                      Set Super Admin Password
+                      Set Administrator Password
                     </h1>
                     <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                      First-time setup for <strong className="text-slate-200">{superAdminName}</strong>. Choose your private password to secure T-Connect Control Tower.
+                      First-time setup. Choose your private password to secure T-Connect Control Tower.
                     </p>
                   </div>
                 </>
@@ -419,7 +417,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     Sign in to T-Connect
                   </h1>
                   <p className="text-xs text-slate-400 mt-1">
-                    Use your <span className="font-mono text-slate-300">@{towerDomain}</span> handle and password.
+                    Enter your authorized username and password.
                   </p>
                 </div>
               )}
@@ -475,17 +473,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
             {/* MODE 1: FIRST-RUN SUPER ADMIN SETUP */}
             {mode === 'super_admin_setup' && (
               <form onSubmit={handleSuperAdminSetupSubmit} className="space-y-4" autoComplete="off">
-                <div className="p-3 rounded-xl bg-[#131a2d] border border-[#232d42] space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Super Admin</span>
-                    <span className="font-bold text-white">{superAdminName}</span>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400">Login Handle</span>
-                    <span className="font-mono font-bold text-[#f05e17] select-all">{superAdminEmail}</span>
-                  </div>
-                </div>
-
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
                     <Lock className="w-3.5 h-3.5 text-[#f05e17]" />
@@ -500,12 +487,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Choose a strong password"
-                      className="w-full px-3.5 py-2.5 pr-10 bg-[#141b2e] border border-[#26324d] rounded-xl text-white text-sm focus:outline-none focus:border-[#f05e17] transition-colors"
+                      className={`${inputClass} pr-10`}
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                      className={`absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer ${isLight ? 'text-slate-500 hover:text-slate-900' : 'text-slate-400 hover:text-white'}`}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -526,7 +513,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-enter password"
-                    className="w-full px-3.5 py-2.5 bg-[#141b2e] border border-[#26324d] rounded-xl text-white text-sm focus:outline-none focus:border-[#f05e17] transition-colors"
+                    className={inputClass}
                   />
                 </div>
 
@@ -538,7 +525,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                   {isSubmitting ? (
                     <>
                       <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-                      <span>Securing Super Admin Account...</span>
+                      <span>Securing Account...</span>
                     </>
                   ) : (
                     <>
@@ -555,8 +542,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <form onSubmit={handleSignInSubmit} className="space-y-4" autoComplete="on">
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                    <Mail className="w-3.5 h-3.5 text-[#f05e17]" />
-                    <span>Login Handle or Username</span>
+                    <User className="w-3.5 h-3.5 text-[#f05e17]" />
+                    <span>Username</span>
                   </label>
                   <input
                     type="text"
@@ -564,12 +551,9 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     autoComplete="username"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
-                    placeholder={`pphomane@${towerDomain}`}
-                    className="w-full px-3.5 py-2.5 bg-[#141b2e] border border-[#26324d] rounded-xl text-white font-mono text-sm focus:outline-none focus:border-[#f05e17] transition-colors"
+                    placeholder="Enter your username"
+                    className={inputClass}
                   />
-                  <div className="text-[11px] text-slate-500">
-                    Enter your full <span className="font-mono">@{towerDomain}</span> handle or just the prefix before <span className="font-mono">@</span>.
-                  </div>
                 </div>
 
                 <div className="space-y-1">
@@ -594,12 +578,12 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Enter your password"
-                      className="w-full px-3.5 py-2.5 pr-10 bg-[#141b2e] border border-[#26324d] rounded-xl text-white text-sm focus:outline-none focus:border-[#f05e17] transition-colors"
+                      className={`${inputClass} pr-10`}
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                      className={`absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer ${isLight ? 'text-slate-500 hover:text-slate-900' : 'text-slate-400 hover:text-white'}`}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
                     >
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -608,8 +592,8 @@ export const LoginView: React.FC<LoginViewProps> = ({
                 </div>
 
                 {showForgotHelp && (
-                  <div className="p-3 rounded-xl bg-[#131a2d] border border-[#232d42] text-xs text-slate-300 leading-relaxed">
-                    Ask <strong className="text-white">{superAdminName}</strong> (Super Admin) to generate a single-use <strong className="text-[#f05e17]">Password Reset Link</strong> from the Team Dashboard so you can choose a new password privately.
+                  <div className={`${subtleBoxClass} leading-relaxed`}>
+                    Contact your T-Connect system administrator to generate a single-use <strong className="text-[#f05e17]">Password Reset Link</strong> so you can set a new password privately.
                   </div>
                 )}
 
@@ -633,11 +617,11 @@ export const LoginView: React.FC<LoginViewProps> = ({
               </form>
             )}
 
-            {/* MODE 3: INVITEE SELF-SETUP WITH LOCKED @tconnect.tower SUFFIX & READ-ONLY PRE-DECIDED ACCESS */}
+            {/* MODE 3: INVITEE SELF-SETUP */}
             {mode === 'invite_setup' && invitePreview && (
               <form onSubmit={handleInviteActivationSubmit} className="space-y-4" autoComplete="off">
                 {/* Pre-Decided Department & Allowed Tabs (Read-Only) */}
-                <div className="p-3.5 rounded-xl bg-[#131a2d] border border-[#232d42] space-y-2.5">
+                <div className={`${subtleBoxClass} p-3.5 space-y-2.5`}>
                   <div className="flex items-center justify-between text-xs">
                     <span className="text-slate-400 flex items-center gap-1.5">
                       <Building2 className="w-3.5 h-3.5 text-[#f05e17]" />
@@ -677,17 +661,21 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="e.g. Thabo Mokoena"
-                    className="w-full px-3.5 py-2.5 bg-[#141b2e] border border-[#26324d] rounded-xl text-white text-sm focus:outline-none focus:border-[#f05e17] transition-colors"
+                    className={inputClass}
                   />
                 </div>
 
-                {/* Locked @tconnect.tower Handle Prefix Input */}
+                {/* Locked Handle Prefix Input */}
                 <div className="space-y-1">
                   <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
                     <Mail className="w-3.5 h-3.5 text-[#f05e17]" />
                     <span>Choose Your Login Handle</span>
                   </label>
-                  <div className="flex items-stretch rounded-xl border border-[#26324d] focus-within:border-[#f05e17] overflow-hidden bg-[#141b2e] transition-colors">
+                  <div
+                    className={`flex items-stretch rounded-xl border focus-within:border-[#f05e17] overflow-hidden transition-colors ${
+                      isLight ? 'bg-white border-slate-300' : 'bg-[#1a1d24] border-[#2d3343]'
+                    }`}
+                  >
                     <input
                       type="text"
                       required
@@ -702,9 +690,15 @@ export const LoginView: React.FC<LoginViewProps> = ({
                         setHandlePrefix(sanitized);
                       }}
                       placeholder="first.last"
-                      className="flex-1 min-w-0 px-3.5 py-2.5 bg-transparent text-white font-mono text-sm focus:outline-none"
+                      className={`flex-1 min-w-0 px-3.5 py-2.5 bg-transparent font-mono text-sm focus:outline-none ${
+                        isLight ? 'text-slate-900 placeholder:text-slate-400' : 'text-white placeholder:text-slate-500'
+                      }`}
                     />
-                    <div className="px-3 flex items-center bg-[#0c1120] border-l border-[#26324d] text-[#f05e17] font-mono text-xs font-bold select-none shrink-0">
+                    <div
+                      className={`px-3 flex items-center border-l text-[#f05e17] font-mono text-xs font-bold select-none shrink-0 ${
+                        isLight ? 'bg-slate-50 border-slate-200' : 'bg-[#13151a] border-[#2d3343]'
+                      }`}
+                    >
                       @{towerDomain}
                     </div>
                   </div>
@@ -733,7 +727,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="At least 10 characters"
-                      className="w-full px-3 py-2.5 bg-[#141b2e] border border-[#26324d] rounded-xl text-white text-sm focus:outline-none focus:border-[#f05e17]"
+                      className={inputClass}
                     />
                   </div>
                   <div className="space-y-1">
@@ -746,7 +740,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                       value={confirmPassword}
                       onChange={(e) => setConfirmPassword(e.target.value)}
                       placeholder="Re-enter password"
-                      className="w-full px-3 py-2.5 bg-[#141b2e] border border-[#26324d] rounded-xl text-white text-sm focus:outline-none focus:border-[#f05e17]"
+                      className={inputClass}
                     />
                   </div>
                 </div>
@@ -784,7 +778,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
             {/* MODE 4: PASSWORD RESET LINK */}
             {mode === 'password_reset' && resetPreview && (
               <form onSubmit={handlePasswordResetSubmit} className="space-y-4" autoComplete="off">
-                <div className="p-3 rounded-xl bg-[#131a2d] border border-[#232d42] text-xs space-y-1">
+                <div className={`${subtleBoxClass} space-y-1`}>
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400">Account</span>
                     <span className="font-mono font-bold text-[#f05e17]">{resetPreview.email}</span>
@@ -805,7 +799,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Enter your new password"
-                    className="w-full px-3.5 py-2.5 bg-[#141b2e] border border-[#26324d] rounded-xl text-white text-sm focus:outline-none focus:border-[#f05e17]"
+                    className={inputClass}
                   />
                 </div>
 
@@ -819,7 +813,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-enter your new password"
-                    className="w-full px-3.5 py-2.5 bg-[#141b2e] border border-[#26324d] rounded-xl text-white text-sm focus:outline-none focus:border-[#f05e17]"
+                    className={inputClass}
                   />
                 </div>
 

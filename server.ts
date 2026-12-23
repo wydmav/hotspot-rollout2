@@ -14319,19 +14319,10 @@ const inviteRedeemRateLimiter = createRateLimiter({
 
 app.get('/api/auth/status', (_req: Request, res: Response) => {
   const needsSetup = isSuperAdminSetupRequired();
-  const boss = serverTeamStore.get(DEFAULT_SUPER_ADMIN_RECORD.id);
-  const liveEmail = boss?.email || SUPER_ADMIN_EMAIL;
-  const liveUsername = boss?.username || SUPER_ADMIN_USERNAME;
-  const liveName = boss?.name || SUPER_ADMIN_NAME;
   res.json({
     success: true,
     needsOwnerSetup: needsSetup,
     needsSuperAdminSetup: needsSetup,
-    ownerEmail: liveEmail,
-    superAdminEmail: liveEmail,
-    superAdminUsername: liveUsername,
-    superAdminName: liveName,
-    towerDomain: TOWER_DOMAIN,
     idleTimeoutMs: SESSION_IDLE_TIMEOUT_MS
   });
 });

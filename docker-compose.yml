@@ -45,6 +45,9 @@ services:
       - ./public/images:/app/public/images
       - ./public/videos:/app/public/videos
       - ./public/assets:/app/public/assets
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
     networks:
       - tconnect-net
 
@@ -66,6 +69,9 @@ services:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
     depends_on:
       - app
     networks:
